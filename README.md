@@ -17,8 +17,6 @@ việc làm phải di chuyển gặp NPC; bàn xã hội 8 ghế, nhạc YouTube
 ## Tài liệu
 
 - Người chơi: [`docs/HUONG_DAN_NGUOI_CHOI.md`](docs/HUONG_DAN_NGUOI_CHOI.md)
-- Admin / hosting: [`docs/HUONG_DAN_ADMIN_HOSTING.md`](docs/HUONG_DAN_ADMIN_HOSTING.md)
-- Thay đổi & giới hạn demo: [`CHANGELOG.md`](CHANGELOG.md)
 
 ## Cấu trúc
 
