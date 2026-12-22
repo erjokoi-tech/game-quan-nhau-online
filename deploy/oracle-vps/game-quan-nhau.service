@@ -1,0 +1,25 @@
+[Unit]
+Description=Game Quan Nhau (Bun + SQLite)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=SERVICE_USER
+WorkingDirectory=/opt/game-quan-nhau
+EnvironmentFile=/opt/game-quan-nhau/.env
+ExecStart=/usr/local/bin/bun ./server/local-server.ts
+Restart=always
+RestartSec=3
+TimeoutStopSec=15
+KillSignal=SIGTERM
+StandardOutput=journal
+StandardError=journal
+
+# Hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ReadWritePaths=/opt/game-quan-nhau/data
+
+[Install]
+WantedBy=multi-user.target

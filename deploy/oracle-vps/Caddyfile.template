@@ -1,0 +1,19 @@
+DOMAIN_PLACEHOLDER {
+	encode zstd gzip
+
+	header {
+		X-Content-Type-Options "nosniff"
+		# Giữ Referrer-Policy này để YouTube nhúng không bị lỗi 153
+		Referrer-Policy "strict-origin-when-cross-origin"
+		X-Frame-Options "SAMEORIGIN"
+		-Server
+	}
+
+	request_body {
+		max_size 4MB
+	}
+
+	reverse_proxy 127.0.0.1:8080 {
+		flush_interval -1
+	}
+}

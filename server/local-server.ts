@@ -7,11 +7,20 @@ import { Actions } from "./src/actions";
 import * as schema from "./src/schema";
 
 const ROOT = path.resolve(import.meta.dir, "..");
+const HOST = process.env.HOST ?? "127.0.0.1";
 const PORT = Number(process.env.PORT ?? 8080);
 const DB_PATH = path.resolve(ROOT, process.env.DATABASE_PATH ?? "./data/app.db");
 const BLOB_DIR = path.resolve(ROOT, process.env.BLOB_DIR ?? "./data/blobs");
 const CLIENT_DIST = path.resolve(ROOT, "./client/dist");
 const DRIZZLE_DIR = path.resolve(ROOT, "./drizzle");
+const MAX_BODY_BYTES = 4 * 1024 * 1024; // 4 MB limit matching Caddy
+
+const SECURITY_HEADERS: Record<string, string> = {
+  "x-content-type-options": "nosniff",
+  // Required so embedded YouTube players receive origin/referrer without Error 153
+  "referrer-policy": "strict-origin-when-cross-origin",
+  "x-frame-options": "SAMEORIGIN",
+};
 
 mkdirSync(path.dirname(DB_PATH), { recursive: true });
 mkdirSync(BLOB_DIR, { recursive: true });
@@ -61,7 +70,51 @@ function runMigrations() {
   }
 }
 
+function bootstrapProductionConfig() {
+  // Automatically lock/demote the hardcoded seed admin in production
+  if (process.env.NODE_ENV === "production" && process.env.ALLOW_SEED_ADMIN !== "1") {
+    const seedAdmin = sqlite
+      .query("SELECT id, role, locked FROM accounts WHERE username = 'admin_quannhau' AND email = 'admin@quannhau.local' LIMIT 1")
+      .get() as { id: number; role: string; locked: number } | null;
+    if (seedAdmin && (seedAdmin.role === "admin" || seedAdmin.locked === 0)) {
+      sqlite.prepare("UPDATE accounts SET role = 'user', locked = 1 WHERE id = ?").run(seedAdmin.id);
+      sqlite.prepare("DELETE FROM sessions WHERE account_id = ?").run(seedAdmin.id);
+      console.log("[security] locked and demoted hardcoded seed account 'admin_quannhau'");
+    }
+  }
+
+  // Promote user-specified ADMIN_USERNAME safely on startup
+  const adminUsername = (process.env.ADMIN_USERNAME ?? "").trim();
+  if (adminUsername) {
+    const target = sqlite
+      .query("SELECT id, username, role, locked FROM accounts WHERE lower(username) = lower(?) LIMIT 1")
+      .get(adminUsername) as { id: number; username: string; role: string; locked: number } | null;
+    if (target) {
+      if (target.role !== "admin" || target.locked !== 0) {
+        sqlite.prepare("UPDATE accounts SET role = 'admin', locked = 0 WHERE id = ?").run(target.id);
+        console.log(`[security] promoted '${target.username}' to admin`);
+      }
+    } else {
+      console.log(`[security] ADMIN_USERNAME='${adminUsername}' not registered yet; register it and restart to promote`);
+    }
+  }
+
+  // Sync optional admission caps from env vars into app_config
+  const upsertConfig = sqlite.prepare(
+    "INSERT INTO app_config (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+  );
+  const maxAccounts = Number(process.env.MAX_ACCOUNTS);
+  if (Number.isInteger(maxAccounts) && maxAccounts >= 10 && maxAccounts <= 1_000_000) {
+    upsertConfig.run("max_accounts", String(maxAccounts));
+  }
+  const maxConcurrent = Number(process.env.MAX_CONCURRENT);
+  if (Number.isInteger(maxConcurrent) && maxConcurrent >= 1 && maxConcurrent <= 1_000_000) {
+    upsertConfig.run("max_concurrent", String(maxConcurrent));
+  }
+}
+
 runMigrations();
+bootstrapProductionConfig();
 
 const db = drizzle(sqlite, { schema });
 
@@ -125,7 +178,10 @@ function mimeForPath(filePath: string): string {
 function jsonResponse(payload: unknown, status = 200): Response {
   return new Response(JSON.stringify(payload), {
     status,
-    headers: { "content-type": "application/json; charset=utf-8" },
+    headers: {
+      "content-type": "application/json; charset=utf-8",
+      ...SECURITY_HEADERS,
+    },
   });
 }
 
@@ -133,7 +189,7 @@ const actionsMap = Actions as unknown as Record<string, ActionDefinition>;
 
 const server = Bun.serve({
   port: PORT,
-  hostname: "127.0.0.1",
+  hostname: HOST,
   async fetch(req) {
     const url = new URL(req.url);
     const pathname = url.pathname;
@@ -148,9 +204,22 @@ const server = Bun.serve({
     }
 
     if (req.method === "POST" && pathname === "/actions") {
+      const contentLength = Number(req.headers.get("content-length") ?? "0");
+      if (Number.isFinite(contentLength) && contentLength > MAX_BODY_BYTES) {
+        return jsonResponse({ error: "Payload too large" }, 413);
+      }
+      let rawText: string;
+      try {
+        rawText = await req.text();
+      } catch {
+        return jsonResponse({ error: "Failed to read request body" }, 400);
+      }
+      if (Buffer.byteLength(rawText, "utf8") > MAX_BODY_BYTES) {
+        return jsonResponse({ error: "Payload too large" }, 413);
+      }
       let body: { action?: unknown; args?: unknown };
       try {
-        body = (await req.json()) as { action?: unknown; args?: unknown };
+        body = JSON.parse(rawText) as { action?: unknown; args?: unknown };
       } catch {
         return jsonResponse({ error: "Invalid JSON body" }, 400);
       }
@@ -190,11 +259,11 @@ const server = Bun.serve({
           .map(decodeURIComponent)
           .join("/");
       } catch {
-        return new Response("Bad Request", { status: 400 });
+        return new Response("Bad Request", { status: 400, headers: SECURITY_HEADERS });
       }
       const filePath = resolveBlobPath(decodedKey);
       if (!filePath || !existsSync(filePath)) {
-        return new Response("Not Found", { status: 404 });
+        return new Response("Not Found", { status: 404, headers: SECURITY_HEADERS });
       }
       let contentType = mimeForPath(filePath);
       const metaPath = `${filePath}.meta.json`;
@@ -212,6 +281,7 @@ const server = Bun.serve({
         headers: {
           "content-type": contentType,
           "cache-control": "public, max-age=3600",
+          ...SECURITY_HEADERS,
         },
       });
     }
@@ -221,7 +291,7 @@ const server = Bun.serve({
       try {
         rel = decodeURIComponent(rel);
       } catch {
-        return new Response("Bad Request", { status: 400 });
+        return new Response("Bad Request", { status: 400, headers: SECURITY_HEADERS });
       }
       const candidate = path.resolve(CLIENT_DIST, rel);
       if (candidate.startsWith(CLIENT_DIST + path.sep) && existsSync(candidate)) {
@@ -232,6 +302,7 @@ const server = Bun.serve({
             headers: {
               "content-type": mimeForPath(candidate),
               "cache-control": isHashed ? "public, max-age=31536000, immutable" : "no-cache",
+              ...SECURITY_HEADERS,
             },
           });
         }
@@ -239,15 +310,20 @@ const server = Bun.serve({
       const indexFile = path.join(CLIENT_DIST, "index.html");
       if (existsSync(indexFile)) {
         return new Response(Bun.file(indexFile), {
-          headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-cache" },
+          headers: {
+            "content-type": "text/html; charset=utf-8",
+            "cache-control": "no-cache",
+            ...SECURITY_HEADERS,
+          },
         });
       }
       return new Response("Client bundle not built. Run `bun run build:client` first.", {
         status: 503,
+        headers: SECURITY_HEADERS,
       });
     }
 
-    return new Response("Method Not Allowed", { status: 405 });
+    return new Response("Method Not Allowed", { status: 405, headers: SECURITY_HEADERS });
   },
 });
 
@@ -261,6 +337,27 @@ const drawTimer = setInterval(async () => {
 }, 60_000);
 if (typeof drawTimer.unref === "function") drawTimer.unref();
 
-console.log(`Game Quán Nhậu running at http://localhost:${server.port}`);
+let shuttingDown = false;
+function shutdown(signal: string) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  console.log(`[server] received ${signal}, shutting down cleanly…`);
+  clearInterval(drawTimer);
+  try {
+    server.stop(true);
+  } catch { /* ignore */ }
+  try {
+    sqlite.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+    sqlite.close();
+  } catch (err) {
+    console.error("[db] close error", err);
+  }
+  process.exit(0);
+}
+
+process.on("SIGINT", () => shutdown("SIGINT"));
+process.on("SIGTERM", () => shutdown("SIGTERM"));
+
+console.log(`Game Quán Nhậu running at http://${HOST}:${server.port}`);
 console.log(`SQLite DB: ${DB_PATH}`);
 console.log(`Blob storage: ${BLOB_DIR}`);

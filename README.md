@@ -50,7 +50,12 @@ Lệnh khác:
 - `bun run build` — build bundle client (`client/dist/`) & server (`server/dist/`)
 - `bun run start` — chạy server (khi đã build trước)
 
-### 2. Chạy trong Muse / đóng gói
+### 2. Triển khai online 24/7 miễn phí (Oracle Cloud Always Free VPS)
+
+Xem hướng dẫn đầy đủ và script cài 1 lệnh (Ubuntu ARM + Bun + SQLite + systemd + Caddy HTTPS + DuckDNS + backup hàng ngày) tại:
+[`deploy/oracle-vps/README.md`](deploy/oracle-vps/README.md).
+
+### 3. Chạy trong Muse / đóng gói
 
 Trong môi trường Muse: mở Space `game-quan-nhau`, đăng ký tài khoản 21+,
 tạo nhân vật và chơi. Đóng gói lại: `bash scripts/package-demo.sh`.
