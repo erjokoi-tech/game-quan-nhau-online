@@ -14,7 +14,7 @@ import {
 import {
   DEFAULT_SCENE_ID, REGIONS, sceneById, scenesByRegion, type RegionId, type Scene,
 } from "./regions";
-import { isAudioRunning, resumeAudio, setMusicOn, setSfxOn, sfx, startMusic } from "./audio";
+import { isAudioRunning, resumeAudio, setConceptAmbience, setMusicOn, setSfxOn, sfx, startMusic } from "./audio";
 import { CameraDock, RoamHud, Tavern3D, createRoamState, type CameraPreset, type RoamState, type SceneVisual, type TableOverlay } from "./Tavern3D";
 import { DishImage } from "./DishImage";
 import { cityPois, getCitySettings, setCityStorageUser } from "./cityGen";
@@ -2396,6 +2396,7 @@ export function App() {
   const [opsTab, setOpsTab] = useState<OwnerOpsTab>("expiry");
   const [opsNonce, setOpsNonce] = useState(0);
   const [previewStyleId, setPreviewStyleId] = useState<SceneStyleId | null>(null);
+  const [previewMountReady, setPreviewMountReady] = useState(true);
   const [errand, setErrand] = useState<null | {
     kind: string; label: string; npc: string; place: string;
     x: number; z: number; stage: "travel" | "dialogue";
@@ -2422,6 +2423,12 @@ export function App() {
   const [dialogue, setDialogue] = useState<{ title: string; lines: Dialogue[]; idx: number } | null>(null);
   const [saveStatus, setSaveStatus] = useState("Chưa lưu");
   const [music, setMusic] = useState(true);
+  // âm thanh môi trường theo concept quán đang dùng/xem thử
+  const ambienceStyleId = previewStyleId ?? game?.ownerOps?.sceneStyleId ?? null;
+  useEffect(() => {
+    if (game && music) setConceptAmbience(ambienceStyleId);
+    else setConceptAmbience(null);
+  }, [ambienceStyleId, game, music]);
   const [musicPanelOpen, setMusicPanelOpen] = useState(false);
   const [musicSource, setMusicSource] = useState<"builtin" | "youtube">("builtin");
   const [globalMusic, setGlobalMusic] = useState<{ active: boolean; source: "off" | "builtin" | "youtube" }>({
@@ -3475,7 +3482,12 @@ export function App() {
           <div className="relative min-h-[420px] overflow-hidden rounded-2xl border border-amber-100/20 shadow-2xl" style={{ height: "var(--gqn-scene-h, calc(100dvh - 110px))" }}>
             {ownerVipPreview ? (
               <Tavern3D
-                tables={[]}
+                tables={previewStyleId
+                  ? Array.from({ length: 8 }, (_, i) => ({
+                      id: i,
+                      customer: i % 2 === 0 ? { seed: 7 + i * 5, stage: "order" as const } : null,
+                    }))
+                  : []}
                 overlays={[]}
                 character={game.character}
                 tierIndex={tierIndexForLevel(level)}
@@ -3491,6 +3503,18 @@ export function App() {
                 vipServerColor={VIP_THEMES.find((t) => t.id === ownerVipPreview)?.serverColor}
                 onTableClick={() => {}}
               />
+            ) : ownerDayRoam && previewStyleId && !previewMountReady ? (
+              <div className="grid h-full place-items-center bg-[#14100c] p-6 text-center" role="status">
+                <div>
+                  <p className="text-4xl" aria-hidden="true">{sceneStyleById(previewStyleId).icon}</p>
+                  <p className="mt-2 text-base font-black text-amber-50">
+                    Đang dựng cảnh {sceneStyleById(previewStyleId).name}…
+                  </p>
+                  <p className="mt-1 text-xs font-semibold text-amber-100/70">
+                    {sceneStyleById(previewStyleId).landmark}
+                  </p>
+                </div>
+              </div>
             ) : ownerDayRoam ? (
               <Tavern3D
                 tables={[]}
@@ -3554,6 +3578,7 @@ export function App() {
                 }}
                 onExit={() => { setOwnerDayRoam(false); setPreviewStyleId(null); setMeetNpc(false); }}
                 exitLabel="Về quán"
+                hideObjective={!!previewStyleId}
                 skyMode={ownerRoamSky}
                 onCycleSky={() => setOwnerRoamSky((m) => (m === "day" ? "dusk" : m === "dusk" ? "night" : "day"))}
                 regionId={scene.regionId}
@@ -3819,11 +3844,29 @@ export function App() {
                   onPurchase={purchaseOwnerOps}
                   onOpenMarket={() => setOwnerPanel("market")}
                   onPreviewScene={(styleId) => {
+                    const entrances: Record<string, [number, number, number]> = {
+                      "hem-saigon": [0, 5.6, 7.2], "goc-nga-tu": [5.5, 5.8, 8.5],
+                      "ven-song": [0, 5.7, 8.5], "pho-co-hoi-an": [0, 5.2, 9],
+                      "san-vuon": [0, 7.8, 9.5], "rooftop": [0, 0.4, 11.5],
+                      "oc-ven-bien": [0, 5.4, 9], "nha-hang-gia-dinh": [2.8, 4.6, 9.5],
+                      "cho-dem": [0, 5.8, 9], "ga-tau": [0, 2.2, 10.5], "ham-ruou": [0, 5.6, 9.5],
+                      "hang-da": [0, 5.8, 10], "pho-bar-neon": [0, 5.6, 9.5], "dao-nho": [0, 5.2, 10],
+                      "ho-sen": [0, 5.4, 10], "cau-cang-song": [-4.5, 2.4, 10.5],
+                    };
+                    const [ex, ez, dist] = entrances[styleId] ?? [0, 4.0, 9.5];
+                    ownerRoamRef.current.x = ex;
+                    ownerRoamRef.current.z = ez;
+                    ownerRoamRef.current.camYaw = 0;
+                    ownerRoamRef.current.camPitch = 0.52;
+                    ownerRoamRef.current.camDist = dist;
+                    ownerRoamRef.current.riding = false;
                     setPreviewStyleId(styleId);
                     setMeetNpc(false);
                     setOwnerPanel(null);
                     setOwnerRoamSky("day");
+                    setPreviewMountReady(false);
                     setOwnerDayRoam(true);
+                    window.setTimeout(() => setPreviewMountReady(true), 80);
                   }}
                   errandReady={(kind) => errandReadyKeys.has(`${kind}-${game.day}`)}
                   onStartErrand={startErrand}

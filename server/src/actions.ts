@@ -3054,11 +3054,7 @@ export const Actions = {
         if (level < target.reqLevel) {
           return fail(`${target.name} mở ở Level ${target.reqLevel}, quán đang Lv${level}.`, loaded.version);
         }
-        const current = sceneStyleById(ops.sceneStyleId);
-        const cooldownLeft = current.cooldownDays - (day - ops.sceneChangedDay);
-        if (cooldownLeft > 0) {
-          return fail(`Vừa chuyển mặt bằng, còn ${cooldownLeft} ngày nữa mới chuyển tiếp được.`, loaded.version);
-        }
+        // Đổi nhà ngay: không còn thời gian chờ giữa hai lần chuyển cảnh.
         const depositDelta = Math.max(0, target.depositK - ops.rent.depositK);
         totalK = target.relocationK + depositDelta;
         if (money < totalK) {
@@ -3073,7 +3069,7 @@ export const Actions = {
         ops.rent.installments = [];
         if (ops.pendingEvent?.kind === "landlord") ops.pendingEvent = null;
         capexLabel = `Chuyển cảnh quán: ${target.name}`;
-        receipt.push(`${target.icon} Đã chuyển quán sang ${target.name}: ${target.layoutLabel}, thuê ${target.rentKPerDay}k/ngày, khách ${target.footfallPct}%, chi tiêu ×${target.spendMul}.`);
+        receipt.push(`${target.icon} Đã đổi nhà ngay sang ${target.name}: ${target.layoutLabel}, thuê ${target.rentKPerDay}k/ngày, khách ${target.footfallPct}%, chi tiêu ×${target.spendMul}.`);
         receipt.push(`Phí chuyển ${target.relocationK}k + cọc chênh ${depositDelta}k = ${totalK}k. Kho/nhân viên/nâng cấp giữ nguyên.`);
       } else if (args.kind === "upgrade" || args.kind === "repair") {
         const track = args.trackId ? upgradeTrackById(args.trackId) : undefined;

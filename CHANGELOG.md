@@ -1,5 +1,48 @@
 # CHANGELOG — Game Quán Nhậu (DEMO)
 
+## 2026-12-22 — 33 cảnh quán + đổi nhà ngay
+- Mở rộng từ 8 lên **33 concept** (thêm chợ đêm, bến xe, ga tàu, cảng cá,
+  đảo nhỏ, Đà Lạt sương, thung lũng hoa, ruộng bậc thang, vườn dừa, nhà
+  sàn Tây Bắc, phố đi bộ, khu công nghiệp tan ca, cổng đại học, sân vận
+  động, nhà kho container, xưởng bia thủ công, hầm rượu, phố bar neon 21+,
+  sân chung cư cũ, hồ sen, chân thác, hang đá, rừng thông, làng gốm, cầu
+  cảng sông). Mỗi cảnh có kiến trúc/mặt bằng bàn/bếp/landmark động/âm thanh/
+  camera/silhouette riêng; tàu chạy ngang ga, cần cẩu cảng/container, thác
+  đổ, sương Đà Lạt, cối xay gió thung lũng hoa, neon nhấp nháy, tàu hàng
+  qua cầu cảng…
+- **Đổi nhà ngay**: bỏ hoàn toàn thời gian chờ chuyển cảnh ở cả client và
+  server. Đủ cấp + đủ tiền là bấm "Đổi nhà ngay" → xác nhận chi phí →
+  áp dụng tức thì; khóa cấp/thiếu tiền hiện rõ lý do, vẫn xem thử 3D được.
+- Picker cảnh: tìm kiếm, lọc vùng miền/phong cách, sắp xếp cấp/thuê/khách/
+  chi tiêu/yêu thích, lưới/danh sách, yêu thích + gần đây, so sánh thuê/
+  khách/chi tiêu/rủi ro ngay trên thẻ.
+
+## 2026-12-22 — Làm lại 8 concept quán: 8 thế giới 3D riêng
+- Mỗi concept dựng lại kiến trúc/mặt bằng bàn/bếp/lối vào/môi trường/ánh
+  sáng/camera mở màn riêng, không còn đổi màu/đạo cụ trên cùng một mặt tiền:
+  Hẻm Cóc Sài Gòn (xe máy len giữa hai dãy bàn, dây điện/đồ phơi, xe bếp
+  than miệng hẻm), Ngã Tư Không Ngủ (quán ôm góc phố, tháp biển LED, đèn
+  giao thông hai mặt), Bè Nổi Miền Tây (phao bàn nối cầu ván, ghe khách cập
+  bè, bếp nhà sàn, bể cá sống), Phố Cổ Hội An (sân trong nhà cổ, mái đèn
+  lồng, giếng trời/cây cổ thụ, thuyền đèn trên sông), Sân Vườn Nhiệt Đới
+  (hồ koi, chòi lá, sương + đom đóm), Rooftop Skyline (lan can kính, hồ vô
+  cực, pod VIP, skyline vòng quanh, trực thăng bay ngang), Ốc Biển Hoàng
+  Hôn (cát/biển/sóng vỗ, thuyền thúng, hải đăng xa, mặt trời lặn dần),
+  Biệt Thự Gia Đình (mặt tiền Pháp cổ, đèn chùm, đài phun nước, thảm đỏ,
+  bãi xe đưa đón).
+- Bàn ghế riêng từng concept (nhựa thấp, gỗ tròn trên bè, gỗ/mây Hội An,
+  đá vườn, bàn cao bar rooftop, nhựa trắng bãi biển, bàn tròn khăn trắng
+  biệt thự); bếp/grill/nhân viên/khách ngồi bám mặt bằng concept.
+- Camera bay vào góc mở đầu riêng từng concept; xem thử 3D đứng ở lối vào
+  concept với bàn có khách; thumbnail silhouette riêng + điểm nhấn/âm
+  thanh/rủi ro riêng trong tab Cảnh quán.
+- Âm thanh môi trường riêng từng concept (xe máy hẻm, còi ngã tư, ếch/nước
+  bè nổi, chuông gió Hội An, dế sân vườn, gió rooftop, hải âu biển, ly tách
+  biệt thự) khi bật nhạc/hiệu ứng.
+- Giảm tải 3D: concept ngoài phố không dựng giao thông/nhà phố/chunk thành
+  phố quanh quán (chỉ stream khi đi xa), đạo cụ concept không đổ bóng,
+  cache texture biển hiệu.
+
 ## 2026-12-22 — Vận hành chủ quán + đóng gói demo
 - Cảnh báo hạn dùng menu/món/lô nguyên liệu (HUD, Vận hành, chợ, ca tối);
   món quá hạn không nấu/bán, giảm giá trước hạn, gỡ menu, bỏ lô, mua tươi.

@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { DISHES, tierForLevel, type GameState } from "./gameData";
 import {
   MATERIALS, PERMITS, TAVERN_SCENE_STYLES, UPGRADE_TRACKS,
@@ -190,9 +190,10 @@ export function OwnerOpsPanel({ game, level, tables, initialTab, mutate, onPurch
   const stale = menuIsStale(game);
 
   const buy = async (req: OwnerOpsPurchaseReq, label: string) => {
+    // Đổi nhà ngay: cảnh quán chuyển tức thì, không phải đi gặp chủ nhà trước.
     const errandKind = req.kind === "upgrade" || req.kind === "repair" ? "material"
-      : req.kind === "permit" ? "authority" : "landlord";
-    if (!errandReady(errandKind)) {
+      : req.kind === "permit" ? "authority" : null;
+    if (errandKind && !errandReady(errandKind)) {
       onStartErrand(errandKind,
         errandKind === "material" ? "Gặp người bán vật liệu / thợ thi công"
           : errandKind === "authority" ? "Tới tổ dân phố làm giấy tờ"
@@ -400,33 +401,184 @@ export function OwnerOpsPanel({ game, level, tables, initialTab, mutate, onPurch
   );
 }
 
+/** Silhouette riêng từng concept — nhận ra quán không cần đọc tên. */
+function ConceptSilhouette({ styleId }: { styleId: SceneStyleId }) {
+  const common = "absolute inset-0 h-full w-full";
+  switch (styleId) {
+    case "hem-saigon": return (
+      <svg viewBox="0 0 320 112" className={common} aria-hidden="true" preserveAspectRatio="xMidYMid meet">
+        <rect width="320" height="112" fill="#1c2a44" />
+        <polygon points="0,0 118,0 138,112 0,112" fill="#6e5f4a" />
+        <polygon points="320,0 202,0 182,112 320,112" fill="#5d6e66" />
+        <polygon points="118,0 202,0 182,112 138,112" fill="#2c2620" />
+        {[18, 46, 74].map((y) => <g key={y}><rect x="52" y={y} width="26" height="16" fill="#e0a05e" opacity="0.85" /><rect x="242" y={y + 8} width="26" height="16" fill="#e0a05e" opacity="0.7" /></g>)}
+        <path d="M70 8 Q160 34 250 6 M60 26 Q160 52 260 24" stroke="#101216" strokeWidth="2.4" fill="none" />
+        {[92, 128, 160, 192, 228].map((x, i) => <circle key={x} cx={x} cy={22 + Math.sin(i) * 5} r="3.4" fill="#f0b45e" />)}
+        <rect x="112" y="82" width="30" height="12" fill="#2b4f9e" /><rect x="180" y="88" width="30" height="12" fill="#2b4f9e" />
+        <circle cx="160" cy="96" r="7" fill="#c9a44e" /><rect x="150" y="98" width="20" height="8" rx="3" fill="#3d434d" />
+      </svg>);
+    case "goc-nga-tu": return (
+      <svg viewBox="0 0 320 112" className={common} aria-hidden="true" preserveAspectRatio="xMidYMid meet">
+        <rect width="320" height="112" fill="#24304e" />
+        <rect x="0" y="72" width="320" height="40" fill="#33373f" />
+        <polygon points="196,112 320,112 320,40 252,72" fill="#2c3038" />
+        <rect x="18" y="26" width="150" height="52" fill="#a88a5e" />
+        <rect x="18" y="18" width="150" height="12" fill="#7a2630" />
+        {[34, 66, 98, 130].map((x) => <rect key={x} x={x} y="42" width="20" height="24" fill="#e0a05e" opacity="0.85" />)}
+        <rect x="232" y="8" width="7" height="72" fill="#3d434d" />
+        <rect x="206" y="6" width="60" height="15" rx="3" fill="#7a2630" />
+        <rect x="212" y="25" width="48" height="13" rx="3" fill="#1d4a5e" />
+        <rect x="218" y="42" width="36" height="12" rx="3" fill="#5d4630" />
+        {[0, 1, 2, 3, 4, 5].map((i) => <rect key={i} x={30 + i * 34} y="92" width="20" height="6" fill="#e8e2d2" opacity="0.85" transform={`skewX(-24)`} />)}
+        <circle cx="282" cy="66" r="6" fill="#c93a2a" /><circle cx="282" cy="80" r="6" fill="#3d8b5f" />
+      </svg>);
+    case "ven-song": return (
+      <svg viewBox="0 0 320 112" className={common} aria-hidden="true" preserveAspectRatio="xMidYMid meet">
+        <defs><linearGradient id="raftSky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor="#2c2a44" /><stop offset="1" stopColor="#c97a4a" /></linearGradient></defs>
+        <rect width="320" height="112" fill="url(#raftSky)" />
+        <circle cx="52" cy="52" r="17" fill="#e8a85e" />
+        <rect y="66" width="320" height="46" fill="#24404e" />
+        {[78, 88, 98].map((y, i) => <path key={y} d={`M0 ${y} Q80 ${y - 5} 160 ${y} T320 ${y}`} stroke="#e09a52" strokeWidth="2" fill="none" opacity={0.55 - i * 0.13} />)}
+        {[62, 128, 194, 252].map((x) => <g key={x}><ellipse cx={x} cy="82" rx="30" ry="8" fill="#6e5136" /><rect x={x - 13} y="66" width="26" height="9" fill="#7a5a38" /></g>)}
+        <path d="M88 80 L104 80 M154 80 L170 80 M220 80 L226 80" stroke="#8a6b4a" strokeWidth="5" />
+        <polygon points="18,66 58,66 38,44" fill="#8a7a4a" /><rect x="24" y="66" width="28" height="14" fill="#6e5136" />
+        <path d="M238 98 L292 98 L280 108 L250 108 Z" fill="#5d4630" /><circle cx="282" cy="88" r="4" fill="#e8c88a" />
+        {[96, 160, 224].map((x) => <circle key={x} cx={x} cy="52" r="5" fill="#e8a85e" />)}
+      </svg>);
+    case "pho-co-hoi-an": return (
+      <svg viewBox="0 0 320 112" className={common} aria-hidden="true" preserveAspectRatio="xMidYMid meet">
+        <rect width="320" height="112" fill="#27404e" />
+        <rect x="26" y="34" width="268" height="66" fill="#b8934a" />
+        <polygon points="14,36 306,36 272,14 48,14" fill="#5d4a3a" />
+        <polygon points="52,14 268,14 240,2 80,2" fill="#4a3a2e" />
+        {[52, 104, 196, 248].map((x) => <rect key={x} x={x} y="58" width="24" height="42" fill="#4a3520" />)}
+        <rect x="140" y="58" width="40" height="42" fill="#3a2c1e" />
+        <path d="M20 44 Q160 66 300 44 M20 60 Q160 82 300 60" stroke="#2c2620" strokeWidth="1.8" fill="none" />
+        {[52, 92, 132, 172, 212, 252].map((x, i) => <ellipse key={x} cx={x} cy={54 + (i % 2) * 13} rx="8" ry="10" fill={["#b45a3a", "#c9a44e", "#7d9484", "#a85a6e"][i % 4]} />)}
+        <rect y="100" width="320" height="12" fill="#6e6250" />
+        <circle cx="160" cy="96" r="11" fill="#35543a" /><rect x="157" y="96" width="6" height="12" fill="#4a3a28" />
+      </svg>);
+    case "san-vuon": return (
+      <svg viewBox="0 0 320 112" className={common} aria-hidden="true" preserveAspectRatio="xMidYMid meet">
+        <rect width="320" height="112" fill="#1e3a34" />
+        <rect y="76" width="320" height="36" fill="#2e4630" />
+        {([[44, 34, 40], [128, 24, 48], [218, 30, 44], [292, 40, 34]] as const).map(([x, y, r], i) => (
+          <g key={i}><rect x={x - 4} y={y + 14} width="8" height="58" fill="#4a3a28" /><circle cx={x} cy={y} r={r * 0.62} fill={i % 2 ? "#355c3a" : "#2e5234"} /><circle cx={x - r * 0.45} cy={y + 12} r={r * 0.42} fill="#2a4a30" /><circle cx={x + r * 0.45} cy={y + 10} r={r * 0.44} fill="#3d6640" /></g>
+        ))}
+        <polygon points="78,86 122,86 100,62" fill="#8a7a4a" /><polygon points="206,88 252,88 229,64" fill="#8a7a4a" />
+        <ellipse cx="160" cy="100" rx="46" ry="10" fill="#244a4a" />
+        <ellipse cx="146" cy="100" rx="9" ry="3" fill="#c9743a" /><ellipse cx="178" cy="103" rx="8" ry="3" fill="#d8cbb2" />
+        {[70, 112, 158, 202, 246, 286].map((x, i) => <circle key={x} cx={x} cy={58 + (i % 3) * 12} r="2.6" fill="#d8e88a" />)}
+      </svg>);
+    case "rooftop": return (
+      <svg viewBox="0 0 320 112" className={common} aria-hidden="true" preserveAspectRatio="xMidYMid meet">
+        <defs><linearGradient id="roofSky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor="#1c2044" /><stop offset="1" stopColor="#8a5a6e" /></linearGradient></defs>
+        <rect width="320" height="112" fill="url(#roofSky)" />
+        {([[8, 34, 34], [48, 22, 46], [92, 42, 30], [228, 28, 42], [272, 40, 34]] as const).map(([x, y, w], i) => (
+          <g key={i}><rect x={x} y={y} width={w} height={112 - y} fill="#232c3d" />
+            {[0, 1, 2, 3].map((r) => [0, 1].map((c) => <rect key={`${r}-${c}`} x={x + 6 + c * (w / 2)} y={y + 8 + r * 14} width="7" height="5" fill="#ffd9a0" opacity="0.8" />))}</g>
+        ))}
+        <polygon points="38,112 282,112 252,74 68,74" fill="#3d3a40" />
+        <rect x="66" y="70" width="188" height="7" fill="#7ab4c4" opacity="0.75" />
+        <rect x="118" y="44" width="84" height="28" fill="#33363e" />
+        {[128, 146, 164, 182].map((x) => <rect key={x} x={x} y="50" width="8" height="16" fill="#c9a44e" opacity="0.85" />)}
+        <path d="M84 74 a18 18 0 0 1 36 0 Z" fill="#8ab4c4" opacity="0.4" />
+        <path d="M212 74 a18 18 0 0 1 36 0 Z" fill="#8ab4c4" opacity="0.4" />
+        <circle cx="160" cy="34" r="4" fill="#e8c88a" />
+      </svg>);
+    case "oc-ven-bien": return (
+      <svg viewBox="0 0 320 112" className={common} aria-hidden="true" preserveAspectRatio="xMidYMid meet">
+        <defs><linearGradient id="seaSky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor="#3a2c4e" /><stop offset="1" stopColor="#e09a52" /></linearGradient></defs>
+        <rect width="320" height="112" fill="url(#seaSky)" />
+        <circle cx="58" cy="54" r="21" fill="#e89a52" />
+        <rect y="70" width="320" height="24" fill="#2c4a5e" />
+        {[76, 84, 91].map((y, i) => <path key={y} d={`M0 ${y} Q80 ${y - 4} 160 ${y} T320 ${y}`} stroke="#e8e2d2" strokeWidth="2.2" fill="none" opacity={0.65 - i * 0.16} />)}
+        <rect y="94" width="320" height="18" fill="#b8a27c" />
+        <polygon points="196,70 306,70 282,48 220,48" fill="#8a7a4a" />
+        <rect x="214" y="70" width="74" height="26" fill="#a89372" />
+        <path d="M104 88 L152 88 L140 98 L116 98 Z" fill="#3d6e7a" /><rect x="124" y="72" width="5" height="17" fill="#4a3a28" /><circle cx="126" cy="69" r="4" fill="#e8c88a" />
+        <path d="M168 96 q14 -12 28 0 q-4 9 -14 9 q-10 0 -14 -9" fill="#8a6b4a" />
+        <path d="M36 96 Q44 66 62 56 M62 56 q-16 -8 -26 2 M62 56 q2 -16 16 -18 M62 56 q16 -6 24 6" stroke="#355c3a" strokeWidth="5" fill="none" strokeLinecap="round" />
+      </svg>);
+    case "nha-hang-gia-dinh": return (
+      <svg viewBox="0 0 320 112" className={common} aria-hidden="true" preserveAspectRatio="xMidYMid meet">
+        <rect width="320" height="112" fill="#2c3a52" />
+        <rect x="52" y="30" width="216" height="66" fill="#c9b896" />
+        <polygon points="42,32 278,32 244,10 76,10" fill="#5d4a44" />
+        {[92, 140, 188].map((x) => <g key={x}><rect x={x} y="14" width="18" height="16" fill="#e8e0cc" /><rect x={x + 4} y="17" width="10" height="10" fill="#d89a52" /></g>)}
+        {[72, 112, 192, 232].map((x) => <path key={x} d={`M${x} 88 v-26 a10 10 0 0 1 20 0 v26 Z`} fill="#d89a52" opacity="0.9" />)}
+        <rect x="146" y="56" width="28" height="40" fill="#2c2118" />
+        <circle cx="160" cy="66" r="7" fill="#ffd9a0" />
+        {[104, 128, 192, 216].map((x) => <rect key={x} x={x} y="56" width="7" height="40" fill="#e8e0cc" />)}
+        <rect y="96" width="320" height="16" fill="#6e6656" />
+        <polygon points="148,96 172,96 178,112 142,112" fill="#7a2630" />
+        <ellipse cx="160" cy="104" rx="30" ry="6" fill="#3d6e7a" />
+        <path d="M160 104 q-3 -16 0 -24 q3 8 0 24" stroke="#cfe4ec" strokeWidth="3" fill="none" />
+        <polygon points="30,96 48,96 39,66" fill="#35543a" /><polygon points="272,96 290,96 281,66" fill="#35543a" />
+      </svg>);
+    default: return <NewConceptSilhouette styleId={styleId} />;
+  }
+}
+
+/** Silhouette riêng cho 25 concept mở rộng — hình khối theo landmark từng cảnh. */
+function NewConceptSilhouette({ styleId }: { styleId: SceneStyleId }) {
+  const s = sceneStyleById(styleId);
+  const common = "absolute inset-0 h-full w-full";
+  const sky = s.sky; const acc = s.accent; const fac = s.facade;
+  const ground = <rect y="88" width="320" height="24" fill="#3a342c" />;
+  const lights = [52, 104, 160, 216, 268].map((x, i) => <circle key={x} cx={x} cy={30 + (i % 2) * 7} r="3.2" fill="#f0b45e" />);
+  const shapes: Record<string, ReactNode> = {
+    market: (<>{[28, 96, 196, 264].map((x, i) => <g key={x}><polygon points={`${x},52 ${x + 52},52 ${x + 44},38 ${x + 8},38`} fill={["#7a3a3a", "#3d5d6e", "#6e5a2e", "#4a5d3a"][i]} /><rect x={x + 6} y="52" width="40" height="36" fill={fac} /></g>)}<rect x="118" y="12" width="84" height="15" rx="4" fill="#7a2630" /></>),
+    bus: (<><rect x="18" y="20" width="284" height="9" fill="#6e7a80" /><rect x="86" y="46" width="172" height="44" rx="9" fill="#7d9484" /><rect x="96" y="54" width="152" height="17" fill="#22303c" /><circle cx="122" cy="94" r="11" fill="#1c1e22" /><circle cx="222" cy="94" r="11" fill="#1c1e22" /><rect x="96" y="78" width="152" height="7" fill="#c9a44e" /></>),
+    station: (<><rect x="42" y="26" width="236" height="50" fill={fac} /><polygon points="30,28 290,28 252,8 68,8" fill="#5d4a3a" /><circle cx="160" cy="42" r="13" fill="#e8e0cc" /><rect x="0" y="92" width="320" height="6" fill="#8a9099" /><rect x="196" y="66" width="104" height="26" rx="5" fill="#3d5d6e" />{[210, 232, 254, 276].map((x) => <rect key={x} x={x} y="72" width="13" height="11" fill="#ffd9a0" />)}</>),
+    port: (<><rect y="76" width="320" height="36" fill="#1e3644" /><rect x="52" y="10" width="9" height="74" fill="#8a6a3a" /><rect x="52" y="10" width="118" height="8" fill="#8a6a3a" /><path d="M150 18 L150 52" stroke="#2c2620" strokeWidth="3" /><rect x="132" y="52" width="36" height="22" fill="#9aa2ac" /><path d="M196 88 L292 88 L272 104 L216 104 Z" fill="#3d6e7a" /><rect x="236" y="62" width="6" height="27" fill="#4a3a28" /></>),
+    island: (<><rect y="72" width="320" height="40" fill="#1e3a4e" /><ellipse cx="160" cy="90" rx="118" ry="17" fill="#b8a27c" /><path d="M238 88 Q246 52 268 42 M268 42 q-20 -10 -34 2 M268 42 q4 -18 20 -20 M268 42 q18 -6 28 8" stroke="#355c3a" strokeWidth="6" fill="none" strokeLinecap="round" /><polygon points="58,88 74,88 66,34" fill="#d8d2c2" /><rect x="59" y="54" width="14" height="10" fill="#a83a32" /><circle cx="66" cy="30" r="6" fill="#ffe8b8" /></>),
+    dalat: (<>{[36, 92, 238, 292].map((x, i) => <g key={x}><polygon points={`${x - 24},88 ${x + 24},88 ${x},${18 + i * 7}`} fill="#2e4a34" /></g>)}<rect x="122" y="52" width="76" height="38" fill="#c9b896" /><polygon points="112,54 208,54 182,32 138,32" fill="#6e4a3a" /><ellipse cx="92" cy="76" rx="72" ry="11" fill="#cfd8dc" opacity="0.35" /><ellipse cx="232" cy="62" rx="66" ry="10" fill="#cfd8dc" opacity="0.3" /></>),
+    flowers: (<>{[0, 1, 2, 3].map((r) => <g key={r}><rect x="8" y={62 + r * 12} width="304" height="8" fill="#4a3a2c" />{[0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map((i) => <circle key={i} cx={26 + i * 30} cy={64 + r * 12} r="5" fill={["#b47a8a", "#c9a44e", "#a85a6e", "#d8cbb2"][((i + r) % 4)]} />)}</g>)}<rect x="252" y="26" width="10" height="42" fill="#c9b896" /><path d="M257 30 L257 6 M257 30 L281 42 M257 30 L257 54 M257 30 L233 42" stroke="#e8e0cc" strokeWidth="7" /></>),
+    terraces: (<>{[0, 1, 2, 3, 4].map((i) => <g key={i}><rect x={i * 17} y={88 - i * 16} width={320 - i * 34} height="15" fill={i % 2 ? "#5d7046" : "#33505e"} /></g>)}<circle cx="160" cy="26" r="12" fill="#e8c88a" /></>),
+    coconut: (<><rect y="86" width="320" height="26" fill="#22403c" />{[58, 128, 206, 276].map((x) => <path key={x} d={`M${x} 90 Q${x + 6} 48 ${x + 22} 36 M${x + 22} 36 q-20 -10 -34 2 M${x + 22} 36 q4 -18 20 -20 M${x + 22} 36 q18 -6 28 8`} stroke="#3d6640" strokeWidth="6" fill="none" strokeLinecap="round" />)}<path d="M118 98 L196 98 L182 108 L132 108 Z" fill="#5d4630" /></>),
+    stilt: (<><rect x="62" y="34" width="196" height="42" fill="#8a6e4e" /><polygon points="48,36 272,36 226,8 94,8" fill="#6e5136" />{[84, 136, 188, 232].map((x) => <rect key={x} x={x} y="76" width="9" height="30" fill="#5d4630" />)}{[102, 152, 202].map((x) => <rect key={x} x={x} y="46" width="22" height="22" fill="#ffb45e" />)}</>),
+    walking: (<><rect x="8" y="18" width="72" height="76" fill={fac} /><rect x="240" y="18" width="72" height="76" fill="#8a7d8a" /><rect x="92" y="10" width="136" height="17" rx="5" fill="#23262e" /><ellipse cx="160" cy="94" rx="54" ry="11" fill="#6e4a3a" /><circle cx="160" cy="66" r="9" fill="#e0a878" /><rect x="150" y="75" width="20" height="20" fill="#b45a3a" /></>),
+    factory: (<><rect x="26" y="48" width="268" height="46" fill="#8a929a" /><rect x="58" y="8" width="20" height="52" fill="#9a8a7c" /><rect x="242" y="8" width="20" height="52" fill="#9a8a7c" /><rect x="58" y="8" width="20" height="11" fill="#b45a3a" /><rect x="242" y="8" width="20" height="11" fill="#b45a3a" /><rect x="112" y="34" width="96" height="16" fill="#333a40" />{[0, 1, 2, 3, 4, 5].map((i) => <circle key={i} cx={92 + i * 28} cy="102" r="6" fill={["#3d6e8a", "#8a5a6e", "#6e7a4a"][i % 3]} />)}</>),
+    campus: (<><rect x="38" y="30" width="244" height="56" fill="#c2b294" /><polygon points="28,32 292,32 250,10 70,10" fill="#7a4a3a" /><rect x="112" y="44" width="96" height="16" fill="#2e4a3a" />{[70, 110, 190, 230].map((x) => <rect key={x} x={x} y="66" width="20" height="20" fill="#e0a05e" />)}<circle cx="44" cy="66" r="17" fill="#8a5a4a" /><circle cx="282" cy="66" r="17" fill="#7a6a3a" /></>),
+    stadium: (<>{[0, 1, 2, 3].map((i) => <rect key={i} x={18 + i * 13} y={76 - i * 15} width={284 - i * 26} height="14" fill={i % 2 ? "#7d8a94" : "#8a929a"} />)}<rect x="106" y="6" width="108" height="16" rx="4" fill="#1d4a34" /><circle cx="34" cy="26" r="8" fill="#fff2cc" /><circle cx="288" cy="26" r="8" fill="#fff2cc" /></>),
+    containers: (<>{[["#8a4a3a", 22, 58], ["#3d5d6e", 22, 30], ["#5d6e4a", 196, 58], ["#8a6a3a", 196, 30], ["#6e4a5e", 109, 72]].map(([c, x, y], i) => <rect key={i} x={x as number} y={y as number} width="102" height="27" fill={c as string} />)}<rect x="36" y="8" width="248" height="8" fill="#c9a44e" /><rect x="142" y="16" width="36" height="24" fill="#7a4a3a" /></>),
+    brewery: (<>{[52, 118, 184].map((x) => <g key={x}><rect x={x} y="34" width="46" height="54" rx="8" fill="#b47a44" /><polygon points={`${x},88 ${x + 46},88 ${x + 23},104`} fill="#9a683c" /><circle cx={x + 23} cy="52" r="7" fill="#e8e0cc" /></g>)}<ellipse cx="272" cy="76" rx="24" ry="27" fill="#7a5a38" /><ellipse cx="272" cy="50" rx="24" ry="7" fill="#8a6b4a" /></>),
+    cellar: (<><path d="M26 112 L26 58 A134 58 0 0 1 294 58 L294 112 L252 112 L252 62 A92 42 0 0 0 68 62 L68 112 Z" fill="#6e6258" />{[84, 122, 198, 236].map((x) => <ellipse key={x} cx={x} cy="86" rx="17" ry="22" fill="#5d4630" />)}<circle cx="160" cy="44" r="9" fill="#ffc478" /></>),
+    neon: (<><rect x="6" y="10" width="78" height="92" fill="#4a4450" /><rect x="236" y="10" width="78" height="92" fill="#443e4e" />{[26, 54, 82].map((y, i) => <rect key={y} x="72" y={y} width="13" height="24" fill={["#c45a8a", "#4a9ab4", "#c9a44e"][i]} />)}{[26, 54, 82].map((y, i) => <rect key={y} x="235" y={y} width="13" height="24" fill={["#7a6ec4", "#4ab48a", "#c47a4a"][i]} />)}<polygon points="96,112 224,112 196,58 124,58" fill="#33303a" /></>),
+    apartment: (<><rect x="34" y="8" width="252" height="86" fill="#a89a82" />{[0, 1, 2].map((r) => [0, 1, 2, 3, 4].map((c) => <rect key={`${r}-${c}`} x={54 + c * 48} y={20 + r * 25} width="28" height="17" fill={(r + c) % 3 ? "#e0a05e" : "#5d6e7a"} />))}<circle cx="160" cy="88" r="21" fill="#3d6640" /><rect x="156" y="96" width="8" height="16" fill="#4a3a28" /></>),
+    lotus: (<><rect y="58" width="320" height="54" fill="#24424a" /><rect x="62" y="66" width="196" height="12" fill="#8a6b4a" />{[36, 84, 238, 288, 128, 196].map((x, i) => <ellipse key={x} cx={x} cy={92 + (i % 2) * 10} rx="21" ry="7" fill="#3d6e44" />)}{[92, 160, 228].map((x) => <circle key={x} cx={x} cy="58" r="8" fill="#d89ab4" />)}</>),
+    waterfall: (<><rect x="18" y="4" width="284" height="72" fill="#5d665e" /><rect x="136" y="8" width="48" height="76" fill="#cfe4ec" opacity="0.85" /><rect y="82" width="320" height="30" fill="#2c4e5a" /><ellipse cx="160" cy="88" rx="52" ry="9" fill="#e8f0ee" /><polygon points="30,84 62,84 46,38" fill="#2e4a34" /><polygon points="262,84 294,84 278,38" fill="#2e4a34" /></>),
+    cave: (<><path d="M0 112 L0 20 Q160 -34 320 20 L320 112 L258 112 Q258 34 160 30 Q62 34 62 112 Z" fill="#5d564c" />{[92, 132, 188, 228].map((x, i) => <polygon key={x} points={`${x - 11},34 ${x + 11},34 ${x},${66 + i * 7}`} fill="#7a7264" />)}<rect x="196" y="86" width="62" height="26" fill="#1e3a44" /><circle cx="112" cy="82" r="7" fill="#ffb45e" /></>),
+    pine: (<>{[38, 92, 238, 292].map((x) => <polygon key={x} points={`${x - 26},96 ${x + 26},96 ${x},12`} fill="#2e4a34" />)}<polygon points="160,58 182,96 138,96" fill="#e07a2e" /><polygon points="160,72 174,96 146,96" fill="#f0b45e" /><polygon points="66,96 102,96 84,68" fill="#b47a3a" /><polygon points="222,96 258,96 240,68" fill="#4a6e7a" /></>),
+    pottery: (<><path d="M52 96 L66 34 L112 34 L126 96 Z" fill="#9a5f44" /><rect x="80" y="10" width="18" height="28" fill="#8a5240" /><circle cx="89" cy="78" r="13" fill="#e07a2e" />{[176, 216, 256].map((x) => <g key={x}><path d={`M${x} 96 L${x + 5} 62 L${x + 29} 62 L${x + 34} 96 Z`} fill="#a87a5e" /><rect x={x + 8} y="52" width="18" height="12" fill="#8a9a94" /></g>)}</>),
+    pier: (<><rect y="78" width="320" height="34" fill="#1e3648" /><rect x="0" y="70" width="320" height="11" fill="#6e6258" /><rect x="196" y="52" width="104" height="22" fill="#4a5d6e" />{[208, 234, 260].map((x, i) => <rect key={x} x={x} y="34" width="22" height="18" fill={["#8a4a3a", "#3d5d6e", "#5d6e4a"][i]} />)}<path d="M28 74 L88 12 L148 74 M88 12 L52 74 M88 12 L124 74" stroke="#c9d4dc" strokeWidth="4" fill="none" /></>),
+  };
+  return (
+    <svg viewBox="0 0 320 112" className={common} aria-hidden="true" preserveAspectRatio="xMidYMid meet">
+      <rect width="320" height="112" fill={sky} />
+      {shapes[s.backdrop] ?? (<><rect x="70" y="34" width="180" height="58" fill={fac} /><polygon points="56,36 264,36 224,12 96,12" fill={acc} /></>)}
+      {ground}
+      {lights}
+    </svg>
+  );
+}
+
 function ScenePreview({ styleId }: { styleId: SceneStyleId }) {
   const s = sceneStyleById(styleId);
   return (
-    <div className="relative h-28 overflow-hidden rounded-xl ring-1 ring-amber-100/25"
-      role="img" aria-label={`Xem trước cảnh ${s.name}: ${s.layoutLabel}, ${s.streetView}, ${s.lightingLabel}`}
-      style={{ background: `linear-gradient(180deg, ${s.sky} 0%, ${s.facade} 58%, #2b2118 100%)` }}>
-      <div className="absolute inset-x-3 top-2 rounded-md px-2 py-1 text-center text-[11px] font-black tracking-wide"
+    <div className="relative h-40 overflow-hidden rounded-xl bg-[#14100c] ring-1 ring-amber-100/25 sm:h-44"
+      role="img" aria-label={`Xem trước concept ${s.name}: ${s.landmark}. ${s.layoutLabel}, ${s.lightingLabel}`}>
+      <ConceptSilhouette styleId={styleId} />
+      <div className="absolute left-1/2 top-2 -translate-x-1/2 whitespace-nowrap rounded-md px-3 py-1 text-center text-[11px] font-black tracking-wide shadow"
         style={{ background: s.signBg, color: s.signFg }}>
         {s.signText}
       </div>
-      <div className="absolute inset-x-0 bottom-3 flex items-end justify-center gap-2 px-3">
-        {[0, 1, 2, 3].map((i) => (
-          <span key={i} className="block rounded-sm shadow"
-            style={{
-              width: s.id === "ven-song" || s.id === "oc-ven-bien" ? 34 : 26,
-              height: s.id === "rooftop" ? 30 : 18,
-              background: s.tableColor,
-              transform: s.id === "san-vuon" ? `translateY(${i % 2 ? 5 : 0}px) rotate(${i % 2 ? 4 : -4}deg)` : undefined,
-            }} />
-        ))}
-        <span className="block h-9 w-3 rounded-sm" style={{ background: s.accent }} aria-hidden="true" />
+      <div className="absolute bottom-1.5 left-2 max-w-[72%] rounded bg-black/65 px-1.5 py-0.5 text-[10px] font-bold text-amber-50">
+        ★ {s.landmark}
       </div>
-      <div className="absolute bottom-1 left-2 rounded bg-black/60 px-1.5 py-0.5 text-[10px] font-bold text-amber-50">
-        {s.layoutLabel} · bếp {s.kitchenSide > 0 ? "bên phải" : "bên trái"}
-      </div>
-      <div className="absolute bottom-1 right-2 hidden rounded bg-black/60 px-1.5 py-0.5 text-[10px] font-bold text-amber-50 sm:block">
-        {s.cameraLabel}
+      <div className="absolute bottom-1.5 right-2 hidden rounded bg-black/65 px-1.5 py-0.5 text-[10px] font-bold text-amber-50 sm:block">
+        {s.layoutLabel}
       </div>
     </div>
   );
@@ -439,54 +591,205 @@ function SceneTab({ game, level, ops, pick, setPick, busy, onBuy, onPreview }: {
 }) {
   const s = sceneStyleById(pick);
   const current = ops.sceneStyleId === pick;
-  const cooldownLeft = Math.max(0, sceneStyleById(ops.sceneStyleId).cooldownDays - (game.day - ops.sceneChangedDay));
   const locked = level < s.reqLevel;
+  const [query, setQuery] = useState("");
+  const [region, setRegion] = useState("Tất cả vùng");
+  const [styleTag, setStyleTag] = useState("Tất cả phong cách");
+  const [sort, setSort] = useState("level");
+  const [view, setView] = useState<"grid" | "list">("grid");
+  const [onlyUnlocked, setOnlyUnlocked] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+  const [favorites, setFavorites] = useState<string[]>(() => {
+    try { return JSON.parse(localStorage.getItem("gqn-scene-favorites") ?? "[]") as string[]; }
+    catch { return []; }
+  });
+  const [recent] = useState<string[]>(() => {
+    try { return JSON.parse(localStorage.getItem("gqn-scene-recent") ?? "[]") as string[]; }
+    catch { return []; }
+  });
+  const regions = useMemo(
+    () => ["Tất cả vùng", ...Array.from(new Set(TAVERN_SCENE_STYLES.map((x) => x.regionTag)))], []);
+  const styleTags = useMemo(
+    () => ["Tất cả phong cách", ...Array.from(new Set(TAVERN_SCENE_STYLES.map((x) => x.styleTag)))], []);
+  const shown = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    const list = TAVERN_SCENE_STYLES.filter((x) =>
+      (region === "Tất cả vùng" || x.regionTag === region)
+      && (styleTag === "Tất cả phong cách" || x.styleTag === styleTag)
+      && (!onlyUnlocked || level >= x.reqLevel)
+      && (!q || `${x.name} ${x.landmark} ${x.regionTag} ${x.styleTag}`.toLowerCase().includes(q)));
+    const sorted = [...list];
+    if (sort === "rent") sorted.sort((a, b) => a.rentKPerDay - b.rentKPerDay);
+    else if (sort === "footfall") sorted.sort((a, b) => b.footfallPct - a.footfallPct);
+    else if (sort === "spend") sorted.sort((a, b) => b.spendMul - a.spendMul);
+    else if (sort === "favorite") sorted.sort((a, b) =>
+      Number(favorites.includes(b.id)) - Number(favorites.includes(a.id)) || a.reqLevel - b.reqLevel);
+    else sorted.sort((a, b) => a.reqLevel - b.reqLevel);
+    return sorted;
+  }, [query, region, styleTag, onlyUnlocked, sort, level, favorites]);
+  const toggleFavorite = (id: string) => {
+    setFavorites((prev) => {
+      const next = prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id];
+      try { localStorage.setItem("gqn-scene-favorites", JSON.stringify(next)); } catch { /* bỏ qua */ }
+      return next;
+    });
+  };
+  const depositDelta = Math.max(0, s.depositK - ops.rent.depositK);
+  const switchCost = s.relocationK + depositDelta;
+  const afford = game.money >= switchCost;
+  const choose = (id: SceneStyleId) => { setPick(id); setConfirming(false); };
+  const recentStyles = recent
+    .map((id) => TAVERN_SCENE_STYLES.find((x) => x.id === id))
+    .filter((x): x is (typeof TAVERN_SCENE_STYLES)[number] => !!x && x.id !== ops.sceneStyleId)
+    .slice(0, 4);
   return (
     <div className="mt-2 space-y-2">
       <p className="text-xs text-[var(--dim)]">
-        Mỗi cảnh quán là một <b>view 3D riêng</b>: bố cục bàn, mặt đường, biển hiệu, vị trí bếp,
-        xung quanh, ánh sáng và góc camera mở đầu đều khác. Đổi cảnh giữ nguyên tiến trình/kho/nhân viên/nâng cấp;
-        chỉ tốn phí chuyển + cọc chênh lệch (máy chủ kiểm tra) và có thời gian chờ giữa hai lần chuyển.
+        <b>{TAVERN_SCENE_STYLES.length} concept</b> — mỗi cảnh là một thế giới 3D riêng: kiến trúc, mặt bằng bàn,
+        bếp/lối phục vụ, môi trường, landmark động, âm thanh và camera mở đầu khác hẳn nhau.
+        <b> Đổi nhà ngay</b> khi đủ cấp và tiền, không chờ ngày nào; tiến trình/kho/nhân viên/nâng cấp giữ nguyên,
+        thuê/lượng khách/chi tiêu cập nhật tức thì.
       </p>
-      <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4" role="group" aria-label="Chọn cảnh quán">
-        {TAVERN_SCENE_STYLES.map((style) => (
-          <button key={style.id} type="button" aria-pressed={pick === style.id}
-            aria-label={`${style.name}${ops.sceneStyleId === style.id ? ", đang dùng" : ""}${level < style.reqLevel ? `, mở ở Level ${style.reqLevel}` : ""}, thuê ${fmt(style.rentKPerDay)} mỗi ngày`}
-            onClick={() => setPick(style.id)}
-            className={`rounded-xl px-2 py-2 text-left ring-1 ${pick === style.id ? "bg-amber-600 text-[#2a1a05] ring-amber-200" : "bg-black/40 text-amber-50 ring-amber-100/20"}`}>
-            <span className="block text-xs font-extrabold">{style.icon} {style.name}</span>
-            <span className="block text-[10px] font-bold opacity-80">
-              {ops.sceneStyleId === style.id ? "Đang dùng · " : ""}Lv{style.reqLevel} · thuê {fmt(style.rentKPerDay)}/ngày
-            </span>
-            <span className="block text-[10px] opacity-75">Khách {style.footfallPct}% · chi tiêu ×{style.spendMul}</span>
-          </button>
-        ))}
+      <div className="flex flex-wrap items-center gap-1.5">
+        <input type="search" value={query} onChange={(e) => setQuery(e.target.value)}
+          aria-label="Tìm cảnh quán theo tên hoặc điểm nhấn" placeholder="Tìm cảnh… (vd: thác, ga tàu, neon)"
+          className="min-w-40 flex-1 rounded-xl bg-black/40 px-3 py-2 text-xs text-amber-50 ring-1 ring-amber-100/20 placeholder:text-amber-100/40" />
+        <select value={region} onChange={(e) => setRegion(e.target.value)} aria-label="Lọc theo vùng miền"
+          className="rounded-xl bg-black/40 px-2 py-2 text-xs font-bold text-amber-50 ring-1 ring-amber-100/20">
+          {regions.map((r) => <option key={r} value={r}>{r}</option>)}
+        </select>
+        <select value={styleTag} onChange={(e) => setStyleTag(e.target.value)} aria-label="Lọc theo phong cách"
+          className="rounded-xl bg-black/40 px-2 py-2 text-xs font-bold text-amber-50 ring-1 ring-amber-100/20">
+          {styleTags.map((r) => <option key={r} value={r}>{r}</option>)}
+        </select>
+        <select value={sort} onChange={(e) => setSort(e.target.value)} aria-label="Sắp xếp cảnh quán"
+          className="rounded-xl bg-black/40 px-2 py-2 text-xs font-bold text-amber-50 ring-1 ring-amber-100/20">
+          <option value="level">Cấp mở khóa</option>
+          <option value="rent">Thuê rẻ nhất</option>
+          <option value="footfall">Đông khách nhất</option>
+          <option value="spend">Chi tiêu cao nhất</option>
+          <option value="favorite">Yêu thích trước</option>
+        </select>
+        <button type="button" aria-pressed={onlyUnlocked} onClick={() => setOnlyUnlocked((v) => !v)}
+          className={`px-btn px-2.5 py-2 text-xs ${onlyUnlocked ? "bg-amber-600 text-[#2a1a05]" : "bg-black/40 text-amber-50 ring-1 ring-amber-100/20"}`}>
+          Đã mở khóa
+        </button>
+        <button type="button" aria-label={view === "grid" ? "Xem dạng danh sách" : "Xem dạng lưới"}
+          onClick={() => setView((v) => (v === "grid" ? "list" : "grid"))}
+          className="px-btn bg-black/40 px-2.5 py-2 text-xs text-amber-50 ring-1 ring-amber-100/20">
+          {view === "grid" ? "☰ Danh sách" : "▦ Lưới"}
+        </button>
       </div>
-      <ScenePreview styleId={pick} />
-      <div className="grid gap-1.5 text-xs sm:grid-cols-2">
-        <p className="rounded-xl bg-black/35 p-2.5 ring-1 ring-amber-100/15"><b>{s.icon} {s.name}.</b> {s.desc}</p>
-        <ul className="space-y-1 rounded-xl bg-black/35 p-2.5 ring-1 ring-amber-100/15">
+      {recentStyles.length > 0 && (
+        <p className="flex flex-wrap items-center gap-1 text-[11px] font-bold text-amber-100/75">
+          Gần đây:
+          {recentStyles.map((x) => (
+            <button key={x.id} type="button" onClick={() => choose(x.id)}
+              className="rounded-full bg-black/40 px-2 py-1 ring-1 ring-amber-100/20">
+              {x.icon} {x.name}
+            </button>
+          ))}
+        </p>
+      )}
+      <p className="text-[11px] font-bold text-amber-100/70" role="status">
+        Hiện {shown.length}/{TAVERN_SCENE_STYLES.length} cảnh · quán đang ở {sceneStyleById(ops.sceneStyleId).name}
+      </p>
+      <div className={view === "grid" ? "grid max-h-72 grid-cols-2 gap-1.5 overflow-y-auto pr-0.5 sm:grid-cols-4" : "grid max-h-72 gap-1.5 overflow-y-auto pr-0.5"}
+        role="group" aria-label="Chọn cảnh quán">
+        {shown.map((style) => (
+          <div key={style.id} className={`relative rounded-xl ring-1 ${pick === style.id ? "bg-amber-600 text-[#2a1a05] ring-amber-200" : "bg-black/40 text-amber-50 ring-amber-100/20"}`}>
+            <button type="button" aria-pressed={pick === style.id}
+              aria-label={`${style.name}${ops.sceneStyleId === style.id ? ", đang dùng" : ""}${level < style.reqLevel ? `, mở ở Level ${style.reqLevel}` : ""}, thuê ${fmt(style.rentKPerDay)} mỗi ngày, khách ${style.footfallPct} phần trăm`}
+              onClick={() => choose(style.id)}
+              className={`w-full px-2 py-2 text-left ${view === "list" ? "flex items-center gap-3" : ""}`}>
+              <span className="block text-xs font-extrabold">{style.icon} {style.name}</span>
+              <span className="block text-[10px] font-bold opacity-80">
+                {ops.sceneStyleId === style.id ? "Đang dùng · " : ""}Lv{style.reqLevel} · thuê {fmt(style.rentKPerDay)}/ngày · {style.regionTag}
+              </span>
+              <span className="block text-[10px] opacity-75">
+                Khách {style.footfallPct}% · chi tiêu ×{style.spendMul} · rủi ro {style.complianceSensitivity}/100
+              </span>
+              {view === "list" && <span className="block text-[10px] opacity-75">★ {style.landmark}</span>}
+            </button>
+            <button type="button"
+              aria-label={favorites.includes(style.id) ? `Bỏ yêu thích ${style.name}` : `Yêu thích ${style.name}`}
+              aria-pressed={favorites.includes(style.id)}
+              onClick={() => toggleFavorite(style.id)}
+              className="absolute right-1 top-1 grid h-6 w-6 place-items-center rounded-full bg-black/35 text-[11px]">
+              {favorites.includes(style.id) ? "★" : "☆"}
+            </button>
+          </div>
+        ))}
+        {shown.length === 0 && (
+          <p className="col-span-full rounded-xl bg-black/35 p-3 text-center text-xs text-amber-100/75">
+            Không có cảnh nào khớp bộ lọc — thử xóa từ khóa hoặc chọn vùng khác.
+          </p>
+        )}
+      </div>
+      <div className="grid items-start gap-1.5 sm:grid-cols-[1.25fr_1fr]">
+        <ScenePreview styleId={pick} />
+        <p className="rounded-xl bg-black/35 p-2.5 text-xs leading-relaxed ring-1 ring-amber-100/15"><b>{s.icon} {s.name}.</b> {s.desc}</p>
+      </div>
+      <div className="text-xs">
+        <ul className="grid gap-x-4 gap-y-1 rounded-xl bg-black/35 p-2.5 ring-1 ring-amber-100/15 sm:grid-cols-2">
           <li>🧭 Bố cục: {s.layoutLabel} · {s.tableLabel}</li>
           <li>🛣️ Mặt đường: {s.streetView} · {s.surroundings}</li>
           <li>🔥 Bếp: {s.kitchenLabel} · 💡 {s.lightingLabel}</li>
+          <li>★ Điểm nhấn: {s.landmark}</li>
+          <li>🔊 Âm thanh: {s.ambienceLabel}</li>
+          <li>⚠️ Rủi ro riêng: {s.riskLabel}</li>
           <li>🎥 Camera: {s.cameraLabel}</li>
           <li>👥 Khách: {s.customerMix} (kiên nhẫn {s.patiencePct >= 0 ? "+" : ""}{s.patiencePct}%, boa {s.tipPct >= 0 ? "+" : ""}{s.tipPct}%)</li>
-          <li>💸 Thuê {fmt(s.rentKPerDay)}/ngày (kỳ 7 ngày {fmt(s.rentKPerDay * 7)}) · cọc {fmt(s.depositK)} · chuyển {fmt(s.relocationK)}</li>
+          <li>💸 Thuê {fmt(s.rentKPerDay)}/ngày (kỳ 7 ngày {fmt(s.rentKPerDay * 7)}) · cọc {fmt(s.depositK)} · phí chuyển {fmt(s.relocationK)}</li>
+          <li>📍 {s.regionTag} · {s.styleTag} · độ nhạy tuân thủ {s.complianceSensitivity}/100</li>
         </ul>
       </div>
-      <div className="flex flex-wrap gap-1.5">
+      <div className="flex flex-wrap items-center gap-1.5">
         <button type="button" className="px-btn bg-sky-700 px-3 py-2 text-xs text-white"
           aria-label={`Xem cảnh ${s.name} trong 3D trước khi chọn`} onClick={() => onPreview(pick)}>
           👀 Xem cảnh này trong 3D
         </button>
         {current ? (
           <span className="rounded-xl bg-emerald-700/40 px-3 py-2 text-xs font-extrabold text-emerald-100">Quán đang ở cảnh này</span>
+        ) : locked ? (
+          <span className="rounded-xl bg-black/40 px-3 py-2 text-xs font-extrabold text-amber-100/80 ring-1 ring-amber-100/20">
+            🔒 {s.name} mở ở Lv{s.reqLevel} (quán đang Lv{level}) — vẫn xem thử 3D được
+          </span>
+        ) : !afford ? (
+          <span className="rounded-xl bg-red-950/60 px-3 py-2 text-xs font-extrabold text-red-100 ring-1 ring-red-300/30">
+            Chưa đủ tiền đổi nhà: cần {fmt(switchCost)} (phí {fmt(s.relocationK)} + cọc chênh {fmt(depositDelta)}), tiền quán {fmt(game.money)}
+          </span>
+        ) : confirming ? (
+          <>
+            <span className="rounded-xl bg-amber-600/25 px-3 py-2 text-xs font-extrabold text-amber-50 ring-1 ring-amber-200/40">
+              Đổi nhà ngay sang {s.name}? Trả {fmt(switchCost)} (phí {fmt(s.relocationK)} + cọc chênh {fmt(depositDelta)}),
+              thuê mới {fmt(s.rentKPerDay)}/ngày, áp dụng tức thì.
+            </span>
+            <button type="button" disabled={busy === "scene"}
+              aria-label={`Xác nhận đổi nhà ngay sang ${s.name}`}
+              className="px-btn bg-emerald-600 px-3 py-2 text-xs text-white"
+              onClick={() => {
+                try {
+                  const prev = JSON.parse(localStorage.getItem("gqn-scene-recent") ?? "[]") as string[];
+                  localStorage.setItem("gqn-scene-recent",
+                    JSON.stringify([s.id, ...prev.filter((x) => x !== s.id)].slice(0, 6)));
+                } catch { /* bỏ qua */ }
+                setConfirming(false);
+                onBuy(pick);
+              }}>
+              ✅ Xác nhận đổi ngay
+            </button>
+            <button type="button" className="px-btn bg-black/40 px-3 py-2 text-xs text-amber-50 ring-1 ring-amber-100/20"
+              onClick={() => setConfirming(false)}>
+              Để sau
+            </button>
+          </>
         ) : (
-          <button type="button" disabled={locked || cooldownLeft > 0 || busy === "scene"}
-            aria-label={locked ? `${s.name} mở ở Level ${s.reqLevel}` : cooldownLeft > 0 ? `Còn ${cooldownLeft} ngày mới chuyển cảnh được` : `Chuyển quán sang ${s.name}`}
+          <button type="button" disabled={busy === "scene"}
+            aria-label={`Đổi nhà ngay sang ${s.name}, phí ${fmt(switchCost)}`}
             className="px-btn bg-amber-600 px-3 py-2 text-xs text-[#2a1a05]"
-            onClick={() => onBuy(pick)}>
-            {locked ? `Mở ở Lv${s.reqLevel}` : cooldownLeft > 0 ? `Chờ ${cooldownLeft} ngày để chuyển` : `Chuyển quán sang đây (${fmt(s.relocationK)} + cọc chênh)`}
+            onClick={() => setConfirming(true)}>
+            🏠 Đổi nhà ngay ({fmt(switchCost)})
           </button>
         )}
       </div>

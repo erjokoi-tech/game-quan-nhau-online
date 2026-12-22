@@ -489,3 +489,32 @@ per account in blob storage; they are private and never published.
   không có cơ chế hối lộ. Việc giấy tờ/thương lượng/vật liệu và việc làm của
   khách yêu cầu rời quán đi theo marker tới NPC trao đổi trực tiếp rồi mới
   xử lý/nhận công; khắc phục tại chỗ làm ngay.
+
+## Làm lại 8 concept quán (2026-12-22)
+
+- Không có nguồn dữ liệu ngoài mới. 8 concept trong
+  `server/src/ownerOpsCatalog.ts` (giữ nguyên ID để không phá save) nay là
+  8 thế giới 3D dựng riêng trong `client/src/Tavern3D.tsx`
+  (`buildConceptWorld`): kiến trúc, mặt bằng bàn (`TABLE_LAYOUTS`), vị trí
+  bếp (`CONCEPT_KITCHEN`), bàn ghế, landmark động, bầu trời/fog, camera mở
+  đầu + fly-in, vị trí NPC/khách ngồi và đạo cụ nâng cấp đều bám concept.
+- Catalog thêm `landmark`/`ambienceLabel`/`riskLabel`; tab Cảnh quán hiện
+  silhouette SVG riêng từng concept (`OwnerOpsPanel.tsx`) và xem thử 3D
+  đứng ở lối vào concept với bàn có khách.
+- Âm thanh môi trường riêng từng concept tổng hợp bằng WebAudio trong
+  `client/src/audio.ts` (`setConceptAmbience`), không tải file ngoài.
+- Giảm tải: concept ngoài phố không dựng giao thông/nhà phố/tạp hóa/chunk
+  thành phố quanh quán (stream khi free-roam ra xa), đạo cụ concept không
+  đổ bóng, cache texture biển hiệu.
+
+## Mở rộng 33 cảnh + đổi nhà ngay (2026-12-22)
+
+- Không có nguồn dữ liệu ngoài mới. Catalog `TAVERN_SCENE_STYLES` mở rộng
+  8 → 33 concept (thêm `regionTag`/`styleTag` để lọc), mỗi concept có
+  layout bàn/kitchen/sky/silhouette/ambience riêng và builder 3D riêng
+  trong `buildConceptWorld` (khối "25 CONCEPT MỞ RỘNG").
+- Bỏ cooldown chuyển cảnh ở server (`ownerOpsPurchase` kind=scene) và
+  client; `cooldownDays` giữ trong schema dữ liệu nhưng luôn 0. Đổi nhà
+  ngay sau xác nhận chi phí; khóa cấp/thiếu tiền hiện lý do.
+- Picker: tìm/lọc vùng-phong cách/sắp xếp/lưới-danh sách/yêu thích/gần đây
+  (localStorage phía client, không lưu server).

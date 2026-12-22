@@ -1,7 +1,11 @@
 # Game Quán Nhậu — BẢN DEMO
 
 Game quản lý quán nhậu vỉa hè Việt Nam (21+): chủ quán đi chợ, lên menu,
-phục vụ ca tối 3D, chọn cảnh quán, nâng cấp/vật liệu, lãi lỗ–hoà vốn,
+phục vụ ca tối 3D, 33 concept quán là 33 thế giới 3D riêng (hẻm cóc, ngã
+tư, bè nổi, Hội An, sân vườn, rooftop, ốc biển, biệt thự, chợ đêm, ga
+tàu, cảng cá, đảo nhỏ, Đà Lạt, bậc thang, nhà sàn, sân vận động, hầm
+rượu, hang đá, thác nước…), đổi nhà ngay không chờ, nâng
+cấp/vật liệu, lãi lỗ–hoà vốn,
 chủ nhà/tuân thủ; vai khách nhậu gọi món, gọi bạn, karaoke, phòng VIP,
 việc làm phải di chuyển gặp NPC; bàn xã hội 8 ghế, nhạc YouTube, vé số
 **mô phỏng** bằng tiền trong game.

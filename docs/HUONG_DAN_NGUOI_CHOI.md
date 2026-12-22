@@ -27,9 +27,27 @@
    quá 45 giây sẽ hết hạn phục vụ. Thanh hoà vốn trên HUD cho biết tiến độ.
 4. **Vận hành** (dock phải):
    - *Hạn dùng*: xử lý lô/món sắp/đã hết hạn, sắp theo hạn gần nhất.
-   - *Cảnh quán*: 8 view (hẻm Sài Gòn, góc ngã tư, ven sông, phố cổ Hội An,
-     sân vườn, rooftop, ốc ven biển, nhà hàng gia đình), xem thử 3D,
-     khóa theo cấp, phí chuyển + cọc, thuê/lượng khách khác nhau.
+   - *Cảnh quán*: 33 concept là 33 thế giới 3D khác hẳn nhau — kiến trúc,
+     mặt bằng bàn, bếp, lối vào, môi trường, ánh sáng, âm thanh và camera
+     mở màn riêng: **Hẻm Cóc Sài Gòn** (xe máy len giữa hai dãy bàn nhựa,
+     dây điện/đồ phơi trên đầu), **Ngã Tư Không Ngủ** (quán ôm góc phố,
+     tháp biển LED, xe qua hai mặt), **Bè Nổi Miền Tây** (bàn trên phao
+     nối cầu ván, ghe khách cập bè), **Phố Cổ Hội An** (sân trong nhà cổ
+     dưới mái đèn lồng, giếng trời), **Sân Vườn Nhiệt Đới** (hồ koi, chòi
+     lá, đom đóm), **Rooftop Skyline** (lan can kính, hồ vô cực, pod VIP
+     trên tầng cao), **Ốc Biển Hoàng Hôn** (bàn trên cát, sóng vỗ, thuyền
+     thúng, hải đăng xa), **Biệt Thự Gia Đình** (sảnh Pháp cổ, đèn chùm,
+     đài phun nước, thảm đỏ). Bấm *Xem thử 3D* để đứng ở lối vào concept
+     trước khi chuyển; mỗi concept có điểm nhấn/âm thanh/rủi ro riêng,
+     khóa theo cấp, phí chuyển + cọc, thuê/lượng khách/chi tiêu khác nhau.
+     Thêm chợ đêm, bến xe, ga tàu, cảng cá, đảo nhỏ, Đà Lạt sương, thung
+     lũng hoa, ruộng bậc thang, vườn dừa, nhà sàn, phố đi bộ, khu công
+     nghiệp, cổng đại học, sân vận động, container, xưởng bia, hầm rượu,
+     phố bar neon 21+, sân chung cư, hồ sen, thác nước, hang đá, rừng
+     thông, làng gốm, cầu cảng sông. Picker có tìm kiếm, lọc vùng/phong
+     cách, sắp xếp, yêu thích/gần đây. **Đổi nhà ngay**: đủ cấp + tiền là
+     chuyển tức thì, không chờ ngày; giữ nguyên tiền còn lại/kho/nhân
+     viên/nâng cấp/tiến trình, thuê/khách cập nhật ngay.
    - *Nâng cấp*: 9 nhánh (mặt tiền, bàn ghế, bếp, kho lạnh, âm thanh,
      vệ sinh, nhân viên, không gian/VIP, an ninh/PCCC) × vật liệu
      (nhựa/gỗ/inox/đá/tre-mây/kính/neon/thép sơn): giá, bền, bảo trì,
