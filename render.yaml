@@ -17,5 +17,9 @@ services:
         value: "10000"
       - key: ADMIN_USERNAME
         value: ""
+      # Tuỳ chọn: thêm GOOGLE_CLIENT_ID (tạo miễn phí trên Google Cloud Console)
+      # để bật nút "Tiếp tục với Google (Gmail)" 1 chạm.
+      - key: GOOGLE_CLIENT_ID
+        value: ""
       # Tuỳ chọn: thêm TURSO_DATABASE_URL & TURSO_AUTH_TOKEN (Turso Free 5GB)
       # trong Render Dashboard để giữ dữ liệu vĩnh viễn khi free tier ngủ/redeploy.

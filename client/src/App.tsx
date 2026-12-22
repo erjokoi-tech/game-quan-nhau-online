@@ -5410,6 +5410,11 @@ function AuthScreen({ onAuth }: { onAuth: (token: string, username: string, reme
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [dob, setDob] = useState("");
+  const [disclaimerAccepted, setDisclaimerAccepted] = useState(false);
+  const [captchaAnswer, setCaptchaAnswer] = useState("");
+  const [googlePending, setGooglePending] = useState<{ credential: string; email: string } | null>(null);
+  const [googleBusy, setGoogleBusy] = useState(false);
+  const googleBtnRef = useRef<HTMLDivElement>(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [pendingAuth, setPendingAuth] = useState<{ token: string; username: string; recoveryCode: string; remember: boolean } | null>(null);
@@ -5423,9 +5428,111 @@ function AuthScreen({ onAuth }: { onAuth: (token: string, username: string, reme
     queryKey: ["community-status"],
     queryFn: () => api.getCommunityStatus({}),
   });
+  const authConfigQuery = useQuery({
+    queryKey: ["auth-config"],
+    queryFn: () => api.getAuthConfig({}),
+    staleTime: 5 * 60_000,
+  });
+  const captchaQuery = useQuery({
+    queryKey: ["register-captcha"],
+    queryFn: () => api.getRegisterCaptcha({}),
+    enabled: mode === "register" || !!googlePending,
+    refetchOnWindowFocus: false,
+    staleTime: Infinity,
+  });
+  const refreshCaptcha = useCallback(() => {
+    setCaptchaAnswer("");
+    void captchaQuery.refetch();
+  }, [captchaQuery]);
+  const handleGoogleCredential = useCallback(async (credential: string) => {
+    setError("");
+    setNotice("");
+    setGoogleBusy(true);
+    try {
+      const r = await api.authWithGoogle({ credential, remember });
+      if (r.ok && r.token && r.username) {
+        sfx("levelup");
+        onAuth(r.token, r.username, r.remember);
+      } else if (r.needsProfile && r.googleEmail) {
+        setGooglePending({ credential, email: r.googleEmail });
+        if (r.suggestedUsername) setUsername(r.suggestedUsername);
+        setDisclaimerAccepted(false);
+        setCaptchaAnswer("");
+        setNotice(`Đã xác minh Gmail ${r.googleEmail}. Hoàn tất ngày sinh (21+), mã CAPTCHA và miễn trừ trách nhiệm để tạo tài khoản.`);
+        void captchaQuery.refetch();
+      } else {
+        setError(r.error ?? "Chưa đăng nhập được bằng Google (Gmail).");
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Không kết nối được tới máy chủ khi đăng nhập Google.");
+    } finally {
+      setGoogleBusy(false);
+    }
+  }, [captchaQuery, onAuth, remember]);
+  const googleCallbackRef = useRef(handleGoogleCredential);
+  googleCallbackRef.current = handleGoogleCredential;
+  const googleClientId = authConfigQuery.data?.googleClientId ?? null;
+  useEffect(() => {
+    if (!googleClientId || pendingAuth || googlePending || mode === "forgot") return;
+    const mountEl = googleBtnRef.current;
+    if (!mountEl) return;
+    let cancelled = false;
+    type GoogleAccounts = {
+      accounts?: {
+        id?: {
+          initialize: (cfg: { client_id: string; callback: (res: { credential?: string }) => void }) => void;
+          renderButton: (el: HTMLElement, opts: Record<string, unknown>) => void;
+        };
+      };
+    };
+    const render = () => {
+      const g = (window as unknown as { google?: GoogleAccounts }).google;
+      if (cancelled || !g?.accounts?.id || !googleBtnRef.current) return;
+      googleBtnRef.current.innerHTML = "";
+      g.accounts.id.initialize({
+        client_id: googleClientId,
+        callback: (res) => {
+          if (res.credential) void googleCallbackRef.current(res.credential);
+        },
+      });
+      g.accounts.id.renderButton(googleBtnRef.current, {
+        theme: "filled_black",
+        size: "large",
+        shape: "pill",
+        text: mode === "register" ? "signup_with" : "signin_with",
+        width: 320,
+        locale: "vi",
+      });
+    };
+    const existing = document.querySelector<HTMLScriptElement>('script[src="https://accounts.google.com/gsi/client"]');
+    if ((window as unknown as { google?: GoogleAccounts }).google?.accounts?.id) {
+      render();
+    } else if (existing) {
+      existing.addEventListener("load", render);
+      return () => { cancelled = true; existing.removeEventListener("load", render); };
+    } else {
+      const script = document.createElement("script");
+      script.src = "https://accounts.google.com/gsi/client";
+      script.async = true;
+      script.defer = true;
+      script.onload = render;
+      document.head.appendChild(script);
+      return () => { cancelled = true; };
+    }
+    return () => { cancelled = true; };
+  }, [googleClientId, googlePending, mode, pendingAuth]);
   const auth = useMutation({
     mutationFn: async () => mode === "register"
-      ? await api.register({ username: username.trim(), email: email.trim(), password, dob, remember })
+      ? await api.register({
+          username: username.trim(),
+          email: email.trim(),
+          password,
+          dob,
+          remember,
+          disclaimerAccepted,
+          captchaToken: captchaQuery.data?.token ?? "",
+          captchaAnswer: captchaAnswer.trim(),
+        })
       : await api.login({ username: username.trim(), password, remember }),
     onSuccess: (r) => {
       if (r.ok && r.token && r.username) {
@@ -5437,21 +5544,130 @@ function AuthScreen({ onAuth }: { onAuth: (token: string, username: string, reme
         } else onAuth(r.token, r.username, r.remember);
       } else if (r.recoveryCode) {
         setError(`${r.error ?? "Chưa vào được quán."} Mã khôi phục của tài khoản mới: ${r.recoveryCode} — hãy lưu lại ngay.`);
-      } else setError(r.error ?? "Không đăng nhập được, thử lại nhé.");
+      } else {
+        setError(r.error ?? "Không đăng nhập được, thử lại nhé.");
+        if (mode === "register") refreshCaptcha();
+      }
     },
-    onError: (e) => setError(e instanceof Error ? e.message : "Có lỗi xảy ra, thử lại nhé."),
+    onError: (e) => {
+      setError(e instanceof Error ? e.message : "Có lỗi xảy ra, thử lại nhé.");
+      if (mode === "register") refreshCaptcha();
+    },
   });
   const submit = () => {
     setError("");
     setNotice("");
-    if (!username.trim() || !password) { setError("Nhập tên đăng nhập và mật khẩu nhé."); return; }
-    if (mode === "register") {
-      if (!email.trim()) { setError("Nhập email nhé."); return; }
-      if (!dob) { setError("Chọn ngày sinh để xác nhận đủ 21 tuổi."); return; }
-      if (password.length < 6) { setError("Mật khẩu cần ít nhất 6 ký tự."); return; }
+    if (mode === "login") {
+      if (!username.trim() || !password) { setError("Nhập tên đăng nhập/Gmail và mật khẩu nhé."); return; }
+      auth.mutate();
+      return;
     }
+    if (!username.trim() || !password) { setError("Nhập tên đăng nhập và mật khẩu nhé."); return; }
+    if (!email.trim()) { setError("Nhập Gmail hoặc email nhé."); return; }
+    if (!dob) { setError("Chọn ngày sinh để xác nhận đủ 21 tuổi."); return; }
+    if (password.length < 6) { setError("Mật khẩu cần ít nhất 6 ký tự."); return; }
+    if (!captchaQuery.data?.token) { setError("Mã CAPTCHA đang tải, chờ chút rồi thử lại nhé."); return; }
+    if (!captchaAnswer.trim()) { setError("Nhập 5 ký tự trong ảnh CAPTCHA để xác nhận không phải bot."); return; }
+    if (!disclaimerAccepted) { setError("Bạn cần tích đồng ý với Tuyên bố miễn trừ trách nhiệm trước khi đăng ký."); return; }
     auth.mutate();
   };
+  const submitGoogleRegister = async () => {
+    if (!googlePending) return;
+    setError("");
+    setNotice("");
+    if (!username.trim() || username.trim().length < 3) { setError("Tên đăng nhập cần từ 3 ký tự trở lên."); return; }
+    if (!dob) { setError("Chọn ngày sinh để xác nhận đủ 21 tuổi."); return; }
+    if (!captchaQuery.data?.token) { setError("Mã CAPTCHA đang tải, chờ chút rồi thử lại nhé."); return; }
+    if (!captchaAnswer.trim()) { setError("Nhập 5 ký tự trong ảnh CAPTCHA để xác nhận không phải bot."); return; }
+    if (!disclaimerAccepted) { setError("Bạn cần tích đồng ý với Tuyên bố miễn trừ trách nhiệm trước khi đăng ký."); return; }
+    setGoogleBusy(true);
+    try {
+      const r = await api.authWithGoogle({
+        credential: googlePending.credential,
+        username: username.trim(),
+        dob,
+        remember,
+        disclaimerAccepted,
+        captchaToken: captchaQuery.data.token,
+        captchaAnswer: captchaAnswer.trim(),
+      });
+      if (r.ok && r.token && r.username) {
+        sfx("levelup");
+        setGooglePending(null);
+        if (r.recoveryCode) {
+          setPendingAuth({ token: r.token, username: r.username, recoveryCode: r.recoveryCode, remember: r.remember });
+          setSavedCode(false);
+        } else onAuth(r.token, r.username, r.remember);
+      } else {
+        setError(r.error ?? "Chưa hoàn tất được đăng ký bằng Gmail.");
+        refreshCaptcha();
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Có lỗi xảy ra, thử lại nhé.");
+      refreshCaptcha();
+    } finally {
+      setGoogleBusy(false);
+    }
+  };
+  const captchaBlock = (
+    <div className="rounded-xl border border-amber-100/20 bg-black/30 p-3">
+      <div className="flex items-center justify-between gap-2">
+        <label htmlFor="auth-captcha" className="text-sm font-bold">Xác minh CAPTCHA</label>
+        <button type="button" onClick={refreshCaptcha} disabled={captchaQuery.isFetching}
+          className="rounded-lg bg-[#3a2c1e] px-2.5 py-1 text-xs font-bold text-amber-100 ring-1 ring-amber-100/20 disabled:opacity-50">
+          {captchaQuery.isFetching ? "Đang tải…" : "↻ Đổi mã"}
+        </button>
+      </div>
+      <div className="mt-2 flex flex-wrap items-center gap-2">
+        {captchaQuery.data?.imageDataUrl ? (
+          <img
+            src={captchaQuery.data.imageDataUrl}
+            alt="Mã xác nhận CAPTCHA"
+            className="h-[58px] w-[190px] shrink-0 select-none rounded-lg border border-amber-200/30 bg-[#140f0a]"
+            draggable={false}
+          />
+        ) : (
+          <div className="grid h-[58px] w-[190px] shrink-0 place-items-center rounded-lg border border-amber-100/20 bg-[#140f0a] text-xs font-semibold text-[var(--dim)]">
+            {captchaQuery.isError ? "Lỗi tải mã" : "Đang tạo mã…"}
+          </div>
+        )}
+        <input
+          id="auth-captcha"
+          type="text"
+          autoComplete="off"
+          maxLength={10}
+          value={captchaAnswer}
+          onChange={(e) => setCaptchaAnswer(e.target.value.toUpperCase())}
+          placeholder="Nhập 5 ký tự"
+          aria-label="Nhập mã CAPTCHA"
+          className="min-w-[120px] flex-1 rounded-xl border border-amber-100/25 bg-black/45 px-3 py-2.5 font-mono text-base font-black uppercase tracking-widest text-amber-100 placeholder:font-sans placeholder:text-xs placeholder:font-semibold placeholder:tracking-normal"
+        />
+      </div>
+    </div>
+  );
+  const disclaimerBlock = (
+    <div className="rounded-xl border border-red-800/60 bg-red-950/25 p-3">
+      <div className="text-xs font-black uppercase tracking-wide text-red-200">
+        Tuyên bố miễn trừ trách nhiệm
+      </div>
+      <ul className="mt-1.5 list-disc space-y-1 pl-4 text-xs leading-relaxed text-amber-100/80">
+        <li><b>Giới hạn 21+:</b> Chỉ dành cho người từ đủ 21 tuổi trở lên; người chơi tự chịu trách nhiệm về thông tin ngày sinh khai báo.</li>
+        <li><b>Trò chơi mô phỏng:</b> Tiền quán, ví khách, đồ uống và vé số đều là <b>ảo để giải trí</b> — không có giá trị quy đổi tiền thật, không cá cược ăn tiền thật.</li>
+        <li><b>Uống có trách nhiệm:</b> Nội dung quán nhậu chỉ mang tính giải trí; ngoài đời tuyệt đối <b>không lái xe sau khi uống rượu bia</b>.</li>
+        <li><b>Bảo mật & dữ liệu:</b> Người chơi tự bảo mật mật khẩu và mã khôi phục. Phiên bản thử nghiệm có thể thay đổi/bảo trì mà không chịu trách nhiệm bồi thường tổn thất ngoài game.</li>
+      </ul>
+      <label className="mt-2.5 flex cursor-pointer items-start gap-2 rounded-lg bg-black/35 px-2.5 py-2 text-xs font-bold text-amber-50">
+        <input
+          type="checkbox"
+          checked={disclaimerAccepted}
+          aria-label="Tôi đã đọc và đồng ý với Tuyên bố miễn trừ trách nhiệm"
+          onChange={(e) => setDisclaimerAccepted(e.target.checked)}
+          className="mt-0.5 h-5 w-5 shrink-0 accent-amber-600"
+        />
+        <span>Tôi đã đọc, đồng ý với Tuyên bố miễn trừ trách nhiệm và xác nhận mình đủ 21 tuổi.</span>
+      </label>
+    </div>
+  );
   const submitForgotCode = async () => {
     setError("");
     setNotice("");
@@ -5555,6 +5771,37 @@ function AuthScreen({ onAuth }: { onAuth: (token: string, username: string, reme
               Vào quán
             </button>
           </div>
+        ) : googlePending ? (
+          <form className="px-panel anim-pop mt-5 space-y-3 p-5"
+            onSubmit={(e) => { e.preventDefault(); void submitGoogleRegister(); }}>
+            <h2 className="text-lg font-black text-amber-200">Hoàn tất đăng ký bằng Gmail</h2>
+            <p className="rounded-xl bg-emerald-950/50 px-3 py-2 text-xs font-bold text-emerald-200 ring-1 ring-emerald-400/30">
+              Gmail đã xác minh: {googlePending.email}
+            </p>
+            <div>
+              <label htmlFor="google-username" className="text-sm font-bold">Tên đăng nhập</label>
+              <input id="google-username" {...FIELDS.register.username} autoComplete="username"
+                className="mt-1 w-full rounded-xl border border-amber-100/25 bg-black/35 px-3 py-2.5 text-amber-50"
+                value={username} onChange={(e) => setUsername(e.target.value)} />
+            </div>
+            <div>
+              <label htmlFor="google-dob" className="text-sm font-bold">Ngày sinh (xác nhận 21+)</label>
+              <input id="google-dob" type="date" required
+                className="mt-1 w-full rounded-xl border border-amber-100/25 bg-black/35 px-3 py-2.5 text-amber-50"
+                value={dob} onChange={(e) => setDob(e.target.value)} />
+            </div>
+            {captchaBlock}
+            {disclaimerBlock}
+            {notice && <p role="status" className="rounded-xl bg-emerald-950/60 px-3 py-2 text-sm font-semibold text-emerald-200">{notice}</p>}
+            {error && <p role="alert" className="rounded-xl bg-red-950/60 px-3 py-2 text-sm font-semibold text-red-200">{error}</p>}
+            <button type="submit" disabled={googleBusy} className="px-btn w-full bg-amber-600 px-4 py-3 text-[#2a1a05]">
+              {googleBusy ? "Đang tạo tài khoản…" : "Hoàn tất đăng ký bằng Gmail"}
+            </button>
+            <button type="button" onClick={() => { setGooglePending(null); setError(""); setNotice(""); }}
+              className="px-btn w-full bg-[#3a2c1e] px-4 py-2.5 text-sm text-amber-50">
+              Quay lại
+            </button>
+          </form>
         ) : (
           <div className="px-panel mt-5 p-5">
             {rememberedUser && mode === "login" && (
@@ -5650,18 +5897,51 @@ function AuthScreen({ onAuth }: { onAuth: (token: string, username: string, reme
               </form>
             ) : (
               <form className="mt-4 space-y-3" onSubmit={(e) => { e.preventDefault(); submit(); }}>
+                {googleClientId && (
+                  <div className="space-y-2 pb-1">
+                    <div ref={googleBtnRef} className="flex min-h-[42px] justify-center" />
+                    {googleBusy && <p className="text-center text-xs font-semibold text-amber-200">Đang xác minh tài khoản Google (Gmail)…</p>}
+                    <div className="flex items-center gap-2 text-[11px] font-bold uppercase text-[var(--dim)]">
+                      <span className="h-px flex-1 bg-amber-100/15" />
+                      hoặc dùng {mode === "register" ? "form đăng ký" : "tên đăng nhập / Gmail"}
+                      <span className="h-px flex-1 bg-amber-100/15" />
+                    </div>
+                  </div>
+                )}
                 <div>
-                  <label htmlFor="auth-username" className="text-sm font-bold">Tên đăng nhập</label>
-                  <input id="auth-username" {...FIELDS.register.username} autoComplete="username"
+                  <label htmlFor="auth-username" className="text-sm font-bold">
+                    {mode === "register" ? "Tên đăng nhập" : "Tên đăng nhập hoặc Gmail"}
+                  </label>
+                  <input
+                    id="auth-username"
+                    {...(mode === "register" ? FIELDS.register.username : FIELDS.login.username)}
+                    autoComplete="username"
                     className="mt-1 w-full rounded-xl border border-amber-100/25 bg-black/35 px-3 py-2.5 text-amber-50"
-                    placeholder="vd: chuquan_sg" value={username} onChange={(e) => setUsername(e.target.value)} />
+                    placeholder={mode === "register" ? "vd: chuquan_sg" : "vd: chuquan_sg hoặc tenban@gmail.com"}
+                    value={username}
+                    onChange={(e) => setUsername(e.target.value)}
+                  />
                 </div>
                 {mode === "register" && (
                   <div>
-                    <label htmlFor="auth-email" className="text-sm font-bold">Email</label>
+                    <label htmlFor="auth-email" className="text-sm font-bold">Gmail / Email</label>
                     <input id="auth-email" {...FIELDS.register.email} type="email" autoComplete="email"
                       className="mt-1 w-full rounded-xl border border-amber-100/25 bg-black/35 px-3 py-2.5 text-amber-50"
-                      placeholder="ban@example.com" value={email} onChange={(e) => setEmail(e.target.value)} />
+                      placeholder="tenban@gmail.com"
+                      value={email}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setEmail(val);
+                      }} />
+                    {email.includes("@gmail.com") && !username.trim() && (
+                      <button
+                        type="button"
+                        onClick={() => setUsername(email.split("@")[0]?.toLowerCase().replace(/[^a-z0-9_]/g, "_").slice(0, 24) ?? "")}
+                        className="mt-1 text-xs font-bold text-sky-300 underline"
+                      >
+                        Dùng tên trước @gmail.com làm tên đăng nhập
+                      </button>
+                    )}
                   </div>
                 )}
                 <div>
@@ -5678,15 +5958,19 @@ function AuthScreen({ onAuth }: { onAuth: (token: string, username: string, reme
                   </button>
                 )}
                 {mode === "register" && (
-                  <div>
-                    <label htmlFor="auth-dob" className="text-sm font-bold">Ngày sinh (xác nhận 21+)</label>
-                    <input id="auth-dob" type="date" required
-                      className="mt-1 w-full rounded-xl border border-amber-100/25 bg-black/35 px-3 py-2.5 text-amber-50"
-                      value={dob} onChange={(e) => setDob(e.target.value)} />
-                    <p className="mt-1 text-xs text-[var(--dim)]">
-                      Chưa đủ 21 tuổi sẽ không đăng ký được. Sau khi tạo tài khoản, bạn nhận mã khôi phục hiện một lần để lưu lại.
-                    </p>
-                  </div>
+                  <>
+                    <div>
+                      <label htmlFor="auth-dob" className="text-sm font-bold">Ngày sinh (xác nhận 21+)</label>
+                      <input id="auth-dob" type="date" required
+                        className="mt-1 w-full rounded-xl border border-amber-100/25 bg-black/35 px-3 py-2.5 text-amber-50"
+                        value={dob} onChange={(e) => setDob(e.target.value)} />
+                      <p className="mt-1 text-xs text-[var(--dim)]">
+                        Chưa đủ 21 tuổi sẽ không đăng ký được. Sau khi tạo tài khoản, bạn nhận mã khôi phục hiện một lần để lưu lại.
+                      </p>
+                    </div>
+                    {captchaBlock}
+                    {disclaimerBlock}
+                  </>
                 )}
                 <label className="flex cursor-pointer items-start gap-2 rounded-xl bg-black/30 px-3 py-2.5 text-sm font-semibold">
                   <input type="checkbox" checked={remember}

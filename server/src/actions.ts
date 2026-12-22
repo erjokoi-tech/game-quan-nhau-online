@@ -72,6 +72,93 @@ function randomHex(bytes: number): string {
     .join("");
 }
 
+/* ---------- CAPTCHA nội bộ (SVG + chữ ký HMAC-SHA256, không cần API key ngoài) ---------- */
+const CAPTCHA_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+const CAPTCHA_TTL_MS = 5 * 60 * 1000;
+const CAPTCHA_SECRET = (process.env.SESSION_SECRET ?? "").trim() || randomHex(32);
+const usedCaptchaNonces = new Map<string, number>();
+
+function pruneCaptchaNonces(now: number) {
+  if (usedCaptchaNonces.size < 200) return;
+  for (const [nonce, exp] of usedCaptchaNonces.entries()) {
+    if (exp < now) usedCaptchaNonces.delete(nonce);
+  }
+}
+
+function randomInt(max: number): number {
+  const arr = new Uint32Array(1);
+  crypto.getRandomValues(arr);
+  return (arr[0] ?? 0) % max;
+}
+
+async function createCaptchaChallenge(): Promise<{ token: string; imageDataUrl: string; expiresAt: string }> {
+  const now = Date.now();
+  pruneCaptchaNonces(now);
+  let code = "";
+  for (let i = 0; i < 5; i++) {
+    code += CAPTCHA_ALPHABET[randomInt(CAPTCHA_ALPHABET.length)] ?? "A";
+  }
+  const nonce = randomHex(12);
+  const expiresAt = now + CAPTCHA_TTL_MS;
+  const sig = await sha256(`${CAPTCHA_SECRET}:${nonce}:${expiresAt}:${code}`);
+
+  const colors = ["#fbbf24", "#fde68a", "#7dd3fc", "#86efac", "#fdba74"];
+  const lines = Array.from({ length: 5 }, (_, i) => {
+    const x1 = randomInt(40);
+    const y1 = 8 + randomInt(42);
+    const x2 = 150 + randomInt(40);
+    const y2 = 8 + randomInt(42);
+    const stroke = i % 2 === 0 ? "rgba(251,191,36,0.28)" : "rgba(125,211,252,0.24)";
+    return `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${stroke}" stroke-width="${1 + randomInt(2)}" />`;
+  }).join("");
+  const dots = Array.from({ length: 16 }, () => {
+    const cx = 6 + randomInt(178);
+    const cy = 6 + randomInt(46);
+    const r = 1 + randomInt(2);
+    return `<circle cx="${cx}" cy="${cy}" r="${r}" fill="rgba(253,230,138,0.26)" />`;
+  }).join("");
+  const chars = [...code].map((ch, idx) => {
+    const x = 22 + idx * 34 + (randomInt(7) - 3);
+    const y = 37 + (randomInt(9) - 4);
+    const rot = randomInt(32) - 16;
+    const fill = colors[idx % colors.length] ?? "#fde68a";
+    return `<text x="${x}" y="${y}" fill="${fill}" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="27" font-weight="900" transform="rotate(${rot} ${x} ${y})">${ch}</text>`;
+  }).join("");
+
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="190" height="58" viewBox="0 0 190 58" role="img" aria-label="CAPTCHA"><rect width="190" height="58" rx="10" fill="#140f0a" stroke="#57412b" stroke-width="1.5"/>${lines}${dots}${chars}</svg>`;
+  return {
+    token: `${nonce}.${expiresAt}.${sig}`,
+    imageDataUrl: `data:image/svg+xml;base64,${btoa(svg)}`,
+    expiresAt: new Date(expiresAt).toISOString(),
+  };
+}
+
+async function verifyCaptchaChallenge(token: string, answer: string): Promise<string | null> {
+  const parts = token.split(".");
+  if (parts.length !== 3) return "Mã CAPTCHA không hợp lệ. Bấm Đổi mã rồi thử lại nhé.";
+  const [nonce, expStr, sig] = parts;
+  const expiresAt = Number(expStr);
+  if (!nonce || !sig || !Number.isFinite(expiresAt)) {
+    return "Mã CAPTCHA không hợp lệ. Bấm Đổi mã rồi thử lại nhé.";
+  }
+  const now = Date.now();
+  pruneCaptchaNonces(now);
+  if (now > expiresAt) return "Mã CAPTCHA đã hết hạn. Bấm Đổi mã để lấy mã mới nhé.";
+  if (usedCaptchaNonces.has(nonce)) return "Mã CAPTCHA này đã dùng rồi. Bấm Đổi mã nhé.";
+  const normalized = answer.trim().toUpperCase().replace(/\s+/g, "");
+  if (!normalized) return "Nhập mã CAPTCHA trong ảnh để xác nhận bạn không phải bot.";
+  const expected = await sha256(`${CAPTCHA_SECRET}:${nonce}:${expiresAt}:${normalized}`);
+  if (expected !== sig) return "Mã CAPTCHA chưa đúng. Bạn kiểm tra lại ký tự trong ảnh nhé.";
+  usedCaptchaNonces.set(nonce, expiresAt);
+  return null;
+}
+
+function sanitizeGoogleUsername(email: string): string {
+  const local = (email.split("@")[0] ?? "khach").toLowerCase().replace(/[^a-z0-9_]/g, "_").replace(/^_+|_+$/g, "");
+  const base = local.length >= 3 ? local.slice(0, 22) : `${local || "khach"}_vn`;
+  return base.slice(0, 24);
+}
+
 /** Exact age on today's date in Asia/Saigon. Returns -1 for invalid/future dates. */
 function exactAge(dob: string): number {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dob);
@@ -2421,14 +2508,42 @@ export const Actions = {
     },
   }),
 
+  getAuthConfig: defineAction({
+    description: "Trả về cấu hình xác thực công khai (như GOOGLE_CLIENT_ID nếu bật đăng nhập Gmail/Google).",
+    request: z.object({}),
+    response: z.object({
+      googleClientId: z.string().nullable(),
+    }),
+    async handler() {
+      const id = (process.env.GOOGLE_CLIENT_ID ?? "").trim();
+      return { googleClientId: id || null };
+    },
+  }),
+
+  getRegisterCaptcha: defineAction({
+    description: "Sinh mã CAPTCHA SVG có chữ ký máy chủ (hạn 5 phút, dùng một lần) cho form đăng ký.",
+    request: z.object({}),
+    response: z.object({
+      token: z.string(),
+      imageDataUrl: z.string(),
+      expiresAt: z.string(),
+    }),
+    async handler() {
+      return createCaptchaChallenge();
+    },
+  }),
+
   register: defineAction({
-    description: "Đăng ký tài khoản game; chặn người chưa đủ 21 tuổi, trùng tên/email và khi đầy suất.",
+    description: "Đăng ký tài khoản game; bắt buộc xác nhận 21+, CAPTCHA, miễn trừ trách nhiệm, chặn trùng tên/email và khi đầy suất.",
     request: z.object({
       username: z.string().trim().min(3).max(30),
       email: z.string().trim().email().max(120),
       password: z.string().min(6).max(100),
       dob: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
       remember: z.boolean().optional(),
+      disclaimerAccepted: z.boolean(),
+      captchaToken: z.string().min(10).max(400),
+      captchaAnswer: z.string().trim().min(1).max(20),
     }),
     response: authResponse,
     async handler(ctx, args): Promise<z.infer<typeof authResponse>> {
@@ -2437,6 +2552,11 @@ export const Actions = {
         recoveryCode: null, role: null, vip: false, vipTier: "free" as const, vipUntil: null, vipTrayCapacity: 3,
         remember: false, sessionExpiresAt: null, ...extra,
       });
+      if (!args.disclaimerAccepted) {
+        return fail("Bạn cần đọc và đồng ý với Tuyên bố miễn trừ trách nhiệm trước khi đăng ký.");
+      }
+      const captchaErr = await verifyCaptchaChallenge(args.captchaToken, args.captchaAnswer);
+      if (captchaErr) return fail(captchaErr);
       const settings = await systemSettings(ctx);
       if (settings.maintenanceMode) {
         return fail("Quán đang bảo trì. Bạn quay lại sau ít phút nhé.");
@@ -2514,9 +2634,9 @@ export const Actions = {
   }),
 
   login: defineAction({
-    description: "Đăng nhập bằng tên đăng nhập và mật khẩu; remember=true giữ phiên 30 ngày trên thiết bị, false là phiên ngắn 12 giờ.",
+    description: "Đăng nhập bằng tên đăng nhập hoặc Gmail/email và mật khẩu; remember=true giữ phiên 30 ngày trên thiết bị, false là phiên ngắn 12 giờ.",
     request: z.object({
-      username: z.string().trim().min(1).max(30),
+      username: z.string().trim().min(1).max(120),
       password: z.string().min(1).max(100),
       remember: z.boolean().optional(),
     }),
@@ -2527,15 +2647,18 @@ export const Actions = {
         recoveryCode: null, role: null, vip: false, vipTier: "free" as const, vipUntil: null, vipTrayCapacity: 3,
         remember: false, sessionExpiresAt: null, ...extra,
       });
-      const username = args.username.toLowerCase();
-      if (!(await authAttemptAllowed(ctx, `login:${username}`))) {
+      const identifier = args.username.toLowerCase();
+      if (!(await authAttemptAllowed(ctx, `login:${identifier}`))) {
         return fail("Đăng nhập sai quá nhiều lần. Chờ ít phút rồi thử lại nhé.");
       }
       const db = ctx.db<typeof schema>();
       const [account] = await db.select().from(schema.accounts)
-        .where(eq(schema.accounts.username, username)).limit(1);
+        .where(identifier.includes("@")
+          ? eq(schema.accounts.email, identifier)
+          : eq(schema.accounts.username, identifier))
+        .limit(1);
       if (!account || (await hashPassword(args.password, account.salt)) !== account.passwordHash) {
-        return fail("Sai tên đăng nhập hoặc mật khẩu.");
+        return fail("Sai tên đăng nhập/Gmail hoặc mật khẩu.");
       }
       if (account.locked === 1) {
         return fail("Tài khoản đang bị khóa. Liên hệ quản trị viên của quán để mở khóa nhé.");
@@ -2552,6 +2675,179 @@ export const Actions = {
         ok: true, error: null, token, username: account.username, queued: false,
         waitlisted: false, recoveryCode: null, role: account.role, ...vipFields(account),
         remember, sessionExpiresAt: expiresAt.toISOString(),
+      };
+    },
+  }),
+
+  authWithGoogle: defineAction({
+    description: "Đăng nhập hoặc đăng ký bằng tài khoản Google (Gmail) qua ID token đã xác minh phía server.",
+    request: z.object({
+      credential: z.string().min(20).max(4096),
+      dob: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+      username: z.string().trim().min(3).max(30).optional(),
+      disclaimerAccepted: z.boolean().optional(),
+      captchaToken: z.string().max(400).optional(),
+      captchaAnswer: z.string().trim().max(20).optional(),
+      remember: z.boolean().optional(),
+    }),
+    response: authResponse.extend({
+      needsProfile: z.boolean(),
+      googleEmail: z.string().nullable(),
+      suggestedUsername: z.string().nullable(),
+    }),
+    async handler(ctx, args) {
+      const fail = (error: string, extra?: {
+        queued?: boolean; waitlisted?: boolean; recoveryCode?: string | null;
+        needsProfile?: boolean; googleEmail?: string | null; suggestedUsername?: string | null;
+      }) => ({
+        ok: false, error, token: null, username: null,
+        queued: extra?.queued ?? false, waitlisted: extra?.waitlisted ?? false,
+        recoveryCode: extra?.recoveryCode ?? null, role: null,
+        vip: false, vipTier: "free" as const, vipUntil: null, vipTrayCapacity: 3,
+        remember: false, sessionExpiresAt: null,
+        needsProfile: extra?.needsProfile ?? false,
+        googleEmail: extra?.googleEmail ?? null,
+        suggestedUsername: extra?.suggestedUsername ?? null,
+      });
+      const googleClientId = (process.env.GOOGLE_CLIENT_ID ?? "").trim();
+      if (!googleClientId) {
+        return fail("Đăng nhập nhanh bằng Google (Gmail) chưa được bật trên máy chủ (thiếu GOOGLE_CLIENT_ID). Bạn vẫn có thể nhập Gmail trực tiếp ở form đăng ký.");
+      }
+      let email = "";
+      try {
+        const res = await fetchWithTimeout(
+          `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(args.credential)}`,
+          8_000,
+        );
+        if (!res.ok) return fail("Không xác minh được mã đăng nhập Google. Thử lại nhé.");
+        const info = await res.json() as {
+          aud?: unknown; email?: unknown; email_verified?: unknown;
+        };
+        const verified = info.email_verified === true || info.email_verified === "true";
+        if (info.aud !== googleClientId || !verified || typeof info.email !== "string" || !info.email.includes("@")) {
+          return fail("Tài khoản Google chưa được xác minh hoặc không khớp ứng dụng.");
+        }
+        email = info.email.trim().toLowerCase();
+      } catch {
+        return fail("Không kết nối được tới Google để xác minh Gmail. Thử lại nhé.");
+      }
+
+      const db = ctx.db<typeof schema>();
+      const [existing] = await db.select().from(schema.accounts)
+        .where(eq(schema.accounts.email, email)).limit(1);
+      const settings = await systemSettings(ctx);
+      if (existing) {
+        if (existing.locked === 1) {
+          return fail("Tài khoản đang bị khóa. Liên hệ quản trị viên của quán để mở khóa nhé.");
+        }
+        if (settings.maintenanceMode && existing.role !== "admin") {
+          return fail("Quán đang bảo trì. Bạn quay lại sau ít phút nhé.");
+        }
+        const queueError = await admissionError(ctx, existing.id);
+        if (queueError) return fail(queueError, { queued: true });
+        const remember = args.remember ?? true;
+        const { token, expiresAt } = await createSession(ctx, existing.id, remember);
+        return {
+          ok: true, error: null, token, username: existing.username, queued: false,
+          waitlisted: false, recoveryCode: null, role: existing.role, ...vipFields(existing),
+          remember, sessionExpiresAt: expiresAt.toISOString(),
+          needsProfile: false, googleEmail: email, suggestedUsername: null,
+        };
+      }
+
+      if (settings.maintenanceMode) {
+        return fail("Quán đang bảo trì. Bạn quay lại sau ít phút nhé.");
+      }
+      if (!settings.registrationOpen) {
+        return fail("Đăng ký tài khoản mới đang tạm đóng. Nếu đã có tài khoản, bạn đăng nhập nhé.");
+      }
+
+      let candidateName = sanitizeGoogleUsername(email);
+      for (let i = 0; i < 10; i++) {
+        const [taken] = await db.select({ id: schema.accounts.id }).from(schema.accounts)
+          .where(eq(schema.accounts.username, candidateName)).limit(1);
+        if (!taken) break;
+        candidateName = `${sanitizeGoogleUsername(email).slice(0, 18)}_${randomHex(2)}`;
+      }
+
+      if (!args.dob || !args.disclaimerAccepted || !args.captchaToken || !args.captchaAnswer) {
+        return fail(
+          "Hoàn tất ngày sinh (21+), mã CAPTCHA và đồng ý miễn trừ trách nhiệm để tạo tài khoản bằng Gmail.",
+          { needsProfile: true, googleEmail: email, suggestedUsername: candidateName },
+        );
+      }
+
+      const captchaErr = await verifyCaptchaChallenge(args.captchaToken, args.captchaAnswer);
+      if (captchaErr) {
+        return fail(captchaErr, { needsProfile: true, googleEmail: email, suggestedUsername: candidateName });
+      }
+      const age = exactAge(args.dob);
+      if (age < 0) return fail("Ngày sinh không hợp lệ.", { needsProfile: true, googleEmail: email, suggestedUsername: candidateName });
+      if (age < 21) {
+        return fail(`Bạn mới ${age} tuổi. Game Quán Nhậu chỉ dành cho người từ 21 tuổi trở lên.`, {
+          needsProfile: true, googleEmail: email, suggestedUsername: candidateName,
+        });
+      }
+
+      const chosenUsername = (args.username ?? candidateName).trim().toLowerCase();
+      const [takenName] = await db.select({ id: schema.accounts.id }).from(schema.accounts)
+        .where(eq(schema.accounts.username, chosenUsername)).limit(1);
+      if (takenName) {
+        return fail("Tên đăng nhập đã tồn tại. Hãy chọn tên khác nhé.", {
+          needsProfile: true, googleEmail: email, suggestedUsername: candidateName,
+        });
+      }
+
+      const maxAccounts = settings.maxAccounts;
+      const [accountsRow] = await db.select({ value: count() }).from(schema.accounts);
+      if ((accountsRow?.value ?? 0) >= maxAccounts) {
+        const [already] = await db.select().from(schema.waitlist)
+          .where(eq(schema.waitlist.email, email)).limit(1);
+        if (!already) {
+          const [queued] = await db.insert(schema.waitlist)
+            .values({ username: chosenUsername, email }).returning();
+          if (queued) {
+            await notifyAdminsOfRegistration(ctx, {
+              kind: "waitlist", accountId: null, username: chosenUsername, email,
+              status: "waitlisted", dedupeKey: `waitlist:${queued.id}`,
+            });
+          }
+        }
+        return fail(
+          `Đăng ký đã đầy ${maxAccounts.toLocaleString("vi-VN")} suất. Bạn đã được đưa vào danh sách chờ.`,
+          { waitlisted: true },
+        );
+      }
+
+      const salt = randomHex(16);
+      const randomPassword = randomHex(24);
+      const [account] = await db.insert(schema.accounts).values({
+        username: chosenUsername,
+        email,
+        passwordHash: await hashPassword(randomPassword, salt),
+        salt,
+        dob: args.dob,
+      }).returning();
+      if (!account) return fail("Không tạo được tài khoản Gmail, thử lại nhé.");
+      await notifyAdminsOfRegistration(ctx, {
+        kind: "registration", accountId: account.id,
+        username: account.username, email: account.email,
+        status: "active", dedupeKey: `registration:${account.id}`,
+      });
+      const { code: recoveryCode } = await issueRecoveryCode(ctx, account.id, "recovery", 180 * 24 * 60 * 60 * 1000);
+      const queueError = await admissionError(ctx, account.id);
+      if (queueError) {
+        await db.update(schema.adminNotifications).set({ status: "queued" })
+          .where(eq(schema.adminNotifications.dedupeKey, `registration:${account.id}`));
+        return fail(queueError, { queued: true, recoveryCode });
+      }
+      const remember = args.remember ?? true;
+      const { token, expiresAt } = await createSession(ctx, account.id, remember);
+      return {
+        ok: true, error: null, token, username: account.username, queued: false,
+        waitlisted: false, recoveryCode, role: account.role, ...vipFields(account),
+        remember, sessionExpiresAt: expiresAt.toISOString(),
+        needsProfile: false, googleEmail: email, suggestedUsername: null,
       };
     },
   }),
