@@ -4398,7 +4398,7 @@ export function App() {
                 <span>
                   <span className="block font-extrabold">Chọn cảnh quán (chủ quán)</span>
                   <span className="block text-xs text-amber-100/70">
-                    Đang dùng: {sceneStyleById(game.ownerOps?.sceneStyleId).name} · thuê {fmtMoney(sceneStyleById(game.ownerOps?.sceneStyleId).rentKPerDay)}/ngày · 8 view 3D khác nhau
+                    Đang ở: {sceneStyleById(game.ownerOps?.sceneStyleId).name} · thuê vận hành {fmtMoney(sceneStyleById(game.ownerOps?.sceneStyleId).rentKPerDay)}/ngày · đã sở hữu {game.ownerOps?.ownedSceneIds?.length ?? 1}/33 cảnh (quay lại miễn phí)
                   </span>
                 </span>
               </button>

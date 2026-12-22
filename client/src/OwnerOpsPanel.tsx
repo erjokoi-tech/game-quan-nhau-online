@@ -4,7 +4,7 @@ import {
   MATERIALS, PERMITS, TAVERN_SCENE_STYLES, UPGRADE_TRACKS,
   activeUpgradeLevel, complianceRisks, complianceScore, defaultOwnerOpsState, computeFinanceModel,
   expectedFineKPerDay, materialById, materialsForTrack, noiseDbEstimate, opsHash,
-  rentBillK, repairCostK, sceneStyleById, summarizeLedger, upgradeBuildDays,
+  rentBillK, repairCostK, sceneFirstPurchaseK, sceneStyleById, summarizeLedger, upgradeBuildDays,
   upgradeConditionPct, upgradeCostK, upgradeDailyCosts, upgradeReqLevel,
   type ComplianceEvent, type ComplianceInputs, type ComplianceKind,
   type OwnerOpsState, type SceneStyleId, type UpgradeTrackId,
@@ -591,13 +591,17 @@ function SceneTab({ game, level, ops, pick, setPick, busy, onBuy, onPreview }: {
 }) {
   const s = sceneStyleById(pick);
   const current = ops.sceneStyleId === pick;
-  const locked = level < s.reqLevel;
+  // Sở hữu vĩnh viễn: đã mua (kể cả cảnh ban đầu) thì quay lại miễn phí.
+  const ownedIds = ops.ownedSceneIds ?? [ops.sceneStyleId];
+  const owned = ownedIds.includes(s.id);
+  const locked = !owned && level < s.reqLevel;
   const [query, setQuery] = useState("");
   const [region, setRegion] = useState("Tất cả vùng");
   const [styleTag, setStyleTag] = useState("Tất cả phong cách");
   const [sort, setSort] = useState("level");
   const [view, setView] = useState<"grid" | "list">("grid");
   const [onlyUnlocked, setOnlyUnlocked] = useState(false);
+  const [onlyOwned, setOnlyOwned] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [favorites, setFavorites] = useState<string[]>(() => {
     try { return JSON.parse(localStorage.getItem("gqn-scene-favorites") ?? "[]") as string[]; }
@@ -616,7 +620,8 @@ function SceneTab({ game, level, ops, pick, setPick, busy, onBuy, onPreview }: {
     const list = TAVERN_SCENE_STYLES.filter((x) =>
       (region === "Tất cả vùng" || x.regionTag === region)
       && (styleTag === "Tất cả phong cách" || x.styleTag === styleTag)
-      && (!onlyUnlocked || level >= x.reqLevel)
+      && (!onlyUnlocked || level >= x.reqLevel || ownedIds.includes(x.id))
+      && (!onlyOwned || ownedIds.includes(x.id))
       && (!q || `${x.name} ${x.landmark} ${x.regionTag} ${x.styleTag}`.toLowerCase().includes(q)));
     const sorted = [...list];
     if (sort === "rent") sorted.sort((a, b) => a.rentKPerDay - b.rentKPerDay);
@@ -626,7 +631,7 @@ function SceneTab({ game, level, ops, pick, setPick, busy, onBuy, onPreview }: {
       Number(favorites.includes(b.id)) - Number(favorites.includes(a.id)) || a.reqLevel - b.reqLevel);
     else sorted.sort((a, b) => a.reqLevel - b.reqLevel);
     return sorted;
-  }, [query, region, styleTag, onlyUnlocked, sort, level, favorites]);
+  }, [query, region, styleTag, onlyUnlocked, onlyOwned, sort, level, favorites, ownedIds]);
   const toggleFavorite = (id: string) => {
     setFavorites((prev) => {
       const next = prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id];
@@ -634,9 +639,16 @@ function SceneTab({ game, level, ops, pick, setPick, busy, onBuy, onPreview }: {
       return next;
     });
   };
-  const depositDelta = Math.max(0, s.depositK - ops.rent.depositK);
-  const switchCost = s.relocationK + depositDelta;
+  const price = sceneFirstPurchaseK(s, ops.rent.depositK);
+  const depositDelta = price.depositDeltaK;
+  // Đã sở hữu: đổi ngay 0k. Chưa sở hữu: mua lần đầu một lần duy nhất.
+  const switchCost = owned ? 0 : price.totalK;
   const afford = game.money >= switchCost;
+  const stateLabel = (style: (typeof TAVERN_SCENE_STYLES)[number]) =>
+    ops.sceneStyleId === style.id ? "Đang ở"
+      : ownedIds.includes(style.id) ? "Đã sở hữu – đổi ngay miễn phí"
+        : level < style.reqLevel ? `Chưa đủ cấp (Lv${style.reqLevel})`
+          : `Chưa sở hữu – mua lần đầu ${fmt(sceneFirstPurchaseK(style, ops.rent.depositK).totalK)}`;
   const choose = (id: SceneStyleId) => { setPick(id); setConfirming(false); };
   const recentStyles = recent
     .map((id) => TAVERN_SCENE_STYLES.find((x) => x.id === id))
@@ -647,8 +659,9 @@ function SceneTab({ game, level, ops, pick, setPick, busy, onBuy, onPreview }: {
       <p className="text-xs text-[var(--dim)]">
         <b>{TAVERN_SCENE_STYLES.length} concept</b> — mỗi cảnh là một thế giới 3D riêng: kiến trúc, mặt bằng bàn,
         bếp/lối phục vụ, môi trường, landmark động, âm thanh và camera mở đầu khác hẳn nhau.
-        <b> Đổi nhà ngay</b> khi đủ cấp và tiền, không chờ ngày nào; tiến trình/kho/nhân viên/nâng cấp giữ nguyên,
-        thuê/lượng khách/chi tiêu cập nhật tức thì.
+        Cảnh <b>đã mua là sở hữu vĩnh viễn</b> (kể cả cảnh ban đầu): quay lại <b>đổi ngay miễn phí</b>,
+        không mua lại, không cọc/phí chuyển. Cảnh chưa sở hữu chỉ trả giá mua lần đầu một lần.
+        Tiền <b>thuê vận hành theo kỳ</b> của cảnh đang ở vẫn tính riêng. Tiến trình/kho/nhân viên/nâng cấp giữ nguyên.
       </p>
       <div className="flex flex-wrap items-center gap-1.5">
         <input type="search" value={query} onChange={(e) => setQuery(e.target.value)}
@@ -674,6 +687,10 @@ function SceneTab({ game, level, ops, pick, setPick, busy, onBuy, onPreview }: {
           className={`px-btn px-2.5 py-2 text-xs ${onlyUnlocked ? "bg-amber-600 text-[#2a1a05]" : "bg-black/40 text-amber-50 ring-1 ring-amber-100/20"}`}>
           Đã mở khóa
         </button>
+        <button type="button" aria-pressed={onlyOwned} onClick={() => setOnlyOwned((v) => !v)}
+          className={`px-btn px-2.5 py-2 text-xs ${onlyOwned ? "bg-emerald-600 text-white" : "bg-black/40 text-amber-50 ring-1 ring-amber-100/20"}`}>
+          Đã sở hữu ({ownedIds.length})
+        </button>
         <button type="button" aria-label={view === "grid" ? "Xem dạng danh sách" : "Xem dạng lưới"}
           onClick={() => setView((v) => (v === "grid" ? "list" : "grid"))}
           className="px-btn bg-black/40 px-2.5 py-2 text-xs text-amber-50 ring-1 ring-amber-100/20">
@@ -692,19 +709,25 @@ function SceneTab({ game, level, ops, pick, setPick, busy, onBuy, onPreview }: {
         </p>
       )}
       <p className="text-[11px] font-bold text-amber-100/70" role="status">
-        Hiện {shown.length}/{TAVERN_SCENE_STYLES.length} cảnh · quán đang ở {sceneStyleById(ops.sceneStyleId).name}
+        Hiện {shown.length}/{TAVERN_SCENE_STYLES.length} cảnh · đã sở hữu {ownedIds.length} cảnh · quán đang ở {sceneStyleById(ops.sceneStyleId).name}
       </p>
       <div className={view === "grid" ? "grid max-h-72 grid-cols-2 gap-1.5 overflow-y-auto pr-0.5 sm:grid-cols-4" : "grid max-h-72 gap-1.5 overflow-y-auto pr-0.5"}
         role="group" aria-label="Chọn cảnh quán">
         {shown.map((style) => (
           <div key={style.id} className={`relative rounded-xl ring-1 ${pick === style.id ? "bg-amber-600 text-[#2a1a05] ring-amber-200" : "bg-black/40 text-amber-50 ring-amber-100/20"}`}>
             <button type="button" aria-pressed={pick === style.id}
-              aria-label={`${style.name}${ops.sceneStyleId === style.id ? ", đang dùng" : ""}${level < style.reqLevel ? `, mở ở Level ${style.reqLevel}` : ""}, thuê ${fmt(style.rentKPerDay)} mỗi ngày, khách ${style.footfallPct} phần trăm`}
+              aria-label={`${style.name}, ${stateLabel(style)}, thuê vận hành ${fmt(style.rentKPerDay)} mỗi ngày, khách ${style.footfallPct} phần trăm`}
               onClick={() => choose(style.id)}
               className={`w-full px-2 py-2 text-left ${view === "list" ? "flex items-center gap-3" : ""}`}>
               <span className="block text-xs font-extrabold">{style.icon} {style.name}</span>
+              <span className={`block text-[10px] font-extrabold ${ownedIds.includes(style.id) ? "text-emerald-300" : "opacity-90"}`}>
+                {ops.sceneStyleId === style.id ? "🏠 Đang ở"
+                  : ownedIds.includes(style.id) ? "✅ Đã sở hữu – đổi ngay miễn phí"
+                    : level < style.reqLevel ? `🔒 Chưa đủ cấp (Lv${style.reqLevel})`
+                      : `Chưa sở hữu – mua lần đầu ${fmt(sceneFirstPurchaseK(style, ops.rent.depositK).totalK)}`}
+              </span>
               <span className="block text-[10px] font-bold opacity-80">
-                {ops.sceneStyleId === style.id ? "Đang dùng · " : ""}Lv{style.reqLevel} · thuê {fmt(style.rentKPerDay)}/ngày · {style.regionTag}
+                Lv{style.reqLevel} · thuê vận hành {fmt(style.rentKPerDay)}/ngày · {style.regionTag}
               </span>
               <span className="block text-[10px] opacity-75">
                 Khách {style.footfallPct}% · chi tiêu ×{style.spendMul} · rủi ro {style.complianceSensitivity}/100
@@ -740,7 +763,12 @@ function SceneTab({ game, level, ops, pick, setPick, busy, onBuy, onPreview }: {
           <li>⚠️ Rủi ro riêng: {s.riskLabel}</li>
           <li>🎥 Camera: {s.cameraLabel}</li>
           <li>👥 Khách: {s.customerMix} (kiên nhẫn {s.patiencePct >= 0 ? "+" : ""}{s.patiencePct}%, boa {s.tipPct >= 0 ? "+" : ""}{s.tipPct}%)</li>
-          <li>💸 Thuê {fmt(s.rentKPerDay)}/ngày (kỳ 7 ngày {fmt(s.rentKPerDay * 7)}) · cọc {fmt(s.depositK)} · phí chuyển {fmt(s.relocationK)}</li>
+          <li>{current
+            ? "🏠 Đang ở cảnh này — đã sở hữu, không phải mua lại."
+            : owned
+              ? "✅ Đã sở hữu vĩnh viễn — đổi về ngay miễn phí 0k, không cọc, không phí chuyển."
+              : `🛒 Chưa sở hữu — mua lần đầu ${fmt(price.totalK)} (phí chuyển ${fmt(price.relocationK)} + cọc chênh ${fmt(depositDelta)}), trả một lần rồi sở hữu vĩnh viễn.`}</li>
+          <li>💸 Thuê vận hành khi đang ở: {fmt(s.rentKPerDay)}/ngày (kỳ 7 ngày {fmt(s.rentKPerDay * 7)}) — tiền thuê theo kỳ, tách riêng với tiền mua cảnh.</li>
           <li>📍 {s.regionTag} · {s.styleTag} · độ nhạy tuân thủ {s.complianceSensitivity}/100</li>
         </ul>
       </div>
@@ -750,20 +778,21 @@ function SceneTab({ game, level, ops, pick, setPick, busy, onBuy, onPreview }: {
           👀 Xem cảnh này trong 3D
         </button>
         {current ? (
-          <span className="rounded-xl bg-emerald-700/40 px-3 py-2 text-xs font-extrabold text-emerald-100">Quán đang ở cảnh này</span>
+          <span className="rounded-xl bg-emerald-700/40 px-3 py-2 text-xs font-extrabold text-emerald-100">🏠 Đang ở — cảnh này đã sở hữu, không tính phí</span>
         ) : locked ? (
           <span className="rounded-xl bg-black/40 px-3 py-2 text-xs font-extrabold text-amber-100/80 ring-1 ring-amber-100/20">
-            🔒 {s.name} mở ở Lv{s.reqLevel} (quán đang Lv{level}) — vẫn xem thử 3D được
+            🔒 Chưa đủ cấp: {s.name} mở ở Lv{s.reqLevel} (quán đang Lv{level}) — vẫn xem thử 3D được
           </span>
         ) : !afford ? (
           <span className="rounded-xl bg-red-950/60 px-3 py-2 text-xs font-extrabold text-red-100 ring-1 ring-red-300/30">
-            Chưa đủ tiền đổi nhà: cần {fmt(switchCost)} (phí {fmt(s.relocationK)} + cọc chênh {fmt(depositDelta)}), tiền quán {fmt(game.money)}
+            Chưa đủ tiền mua lần đầu: cần {fmt(switchCost)} (phí chuyển {fmt(price.relocationK)} + cọc chênh {fmt(depositDelta)}), tiền quán {fmt(game.money)}
           </span>
         ) : confirming ? (
           <>
             <span className="rounded-xl bg-amber-600/25 px-3 py-2 text-xs font-extrabold text-amber-50 ring-1 ring-amber-200/40">
-              Đổi nhà ngay sang {s.name}? Trả {fmt(switchCost)} (phí {fmt(s.relocationK)} + cọc chênh {fmt(depositDelta)}),
-              thuê mới {fmt(s.rentKPerDay)}/ngày, áp dụng tức thì.
+              {owned
+                ? <>Đổi ngay về {s.name} miễn phí 0k (đã sở hữu, không mua lại)? Thuê vận hành {fmt(s.rentKPerDay)}/ngày tính theo kỳ như thường, áp dụng tức thì.</>
+                : <>Mua lần đầu {s.name} với {fmt(switchCost)} (phí chuyển {fmt(price.relocationK)} + cọc chênh {fmt(depositDelta)}) rồi đổi ngay? Sau này quay lại miễn phí. Thuê vận hành {fmt(s.rentKPerDay)}/ngày tính riêng theo kỳ.</>}
             </span>
             <button type="button" disabled={busy === "scene"}
               aria-label={`Xác nhận đổi nhà ngay sang ${s.name}`}
@@ -786,10 +815,12 @@ function SceneTab({ game, level, ops, pick, setPick, busy, onBuy, onPreview }: {
           </>
         ) : (
           <button type="button" disabled={busy === "scene"}
-            aria-label={`Đổi nhà ngay sang ${s.name}, phí ${fmt(switchCost)}`}
-            className="px-btn bg-amber-600 px-3 py-2 text-xs text-[#2a1a05]"
+            aria-label={owned
+              ? `Đổi ngay sang ${s.name} miễn phí vì đã sở hữu`
+              : `Mua lần đầu ${s.name} giá ${fmt(switchCost)} và đổi ngay`}
+            className={`px-btn px-3 py-2 text-xs ${owned ? "bg-emerald-600 text-white" : "bg-amber-600 text-[#2a1a05]"}`}
             onClick={() => setConfirming(true)}>
-            🏠 Đổi nhà ngay ({fmt(switchCost)})
+            {owned ? "✅ Đã sở hữu – đổi ngay miễn phí" : `🏠 Mua lần đầu & đổi ngay (${fmt(switchCost)})`}
           </button>
         )}
       </div>

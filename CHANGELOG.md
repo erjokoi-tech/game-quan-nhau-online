@@ -1,5 +1,20 @@
 # CHANGELOG — Game Quán Nhậu (DEMO)
 
+## 2026-12-22 — Cảnh đã mua là sở hữu vĩnh viễn, không mua lại
+- Thêm `ownedSceneIds` vào tiến trình chủ quán, server giữ quyền: cảnh ban
+  đầu (Hẻm Cóc Sài Gòn) sở hữu sẵn; cảnh chưa sở hữu chỉ trả giá mua lần
+  đầu (phí chuyển + cọc chênh) một lần; quay lại bất kỳ cảnh đã sở hữu nào
+  cũng **đổi ngay miễn phí 0k**, không cọc/phí chuyển, không chờ ngày.
+- Di trú save cũ: cảnh đang ở + mọi cảnh từng chuyển tới trong sổ chi phí
+  được ghi nhận đã sở hữu, không bắt mua lại. `saveGame` không nhận danh
+  sách sở hữu từ client (không tự thêm cảnh, không xóa được cảnh đã mua);
+  gửi trùng/xác nhận hai lần không trừ tiền hai lần.
+- Tiền thuê vận hành theo kỳ 7 ngày của cảnh đang ở vẫn tính riêng và kỳ
+  thuê không còn reset khi đổi cảnh (tránh né tiền nhà bằng đổi qua lại).
+- Picker hiện trạng thái *Đang ở / Đã sở hữu – đổi ngay miễn phí / Chưa sở
+  hữu – mua lần đầu (giá) / Chưa đủ cấp*, lọc riêng cảnh đã sở hữu, tách
+  rõ tiền mua một lần với thuê vận hành.
+
 ## 2026-12-22 — 33 cảnh quán + đổi nhà ngay
 - Mở rộng từ 8 lên **33 concept** (thêm chợ đêm, bến xe, ga tàu, cảng cá,
   đảo nhỏ, Đà Lạt sương, thung lũng hoa, ruộng bậc thang, vườn dừa, nhà

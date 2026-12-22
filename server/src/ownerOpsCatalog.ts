@@ -768,8 +768,19 @@ export interface ComplianceEvent {
   dueDay: number;
 }
 
+/** Cảnh quán ban đầu: thuộc sở hữu vĩnh viễn ngay từ đầu, không phải mua. */
+export const DEFAULT_SCENE_STYLE_ID: SceneStyleId = "hem-saigon";
+
 export interface OwnerOpsState {
   sceneStyleId: SceneStyleId;
+  /**
+   * Các cảnh quán ĐÃ SỞ HỮU vĩnh viễn (gồm cảnh ban đầu). Mua lần đầu mới
+   * trả phí chuyển + cọc chênh một lần; quay lại cảnh đã sở hữu thì đổi
+   * ngay miễn phí, không mua lại. Chỉ thuê vận hành của cảnh đang ở mới
+   * còn tính theo kỳ. Server là nguồn sự thật (saveGame không nhận danh
+   * sách này từ client).
+   */
+  ownedSceneIds: SceneStyleId[];
   sceneChangedDay: number;
   upgrades: Partial<Record<UpgradeTrackId, UpgradeState>>;
   discounts: Record<string, { pct: number; day: number }>;
@@ -809,7 +820,8 @@ export const PERMITS: Array<{ id: string; name: string; costK: number; desc: str
 
 export function defaultOwnerOpsState(day = 1): OwnerOpsState {
   return {
-    sceneStyleId: "hem-saigon",
+    sceneStyleId: DEFAULT_SCENE_STYLE_ID,
+    ownedSceneIds: [DEFAULT_SCENE_STYLE_ID],
     sceneChangedDay: day,
     upgrades: {},
     discounts: {},
@@ -828,21 +840,61 @@ export function defaultOwnerOpsState(day = 1): OwnerOpsState {
   };
 }
 
+/**
+ * Danh sách cảnh đã sở hữu, di trú từ save cũ: cảnh ban đầu + cảnh đang ở
+ * + mọi cảnh từng chuyển tới ghi trong sổ chi phí (capexLog) đều coi như
+ * đã mua rồi, không bắt mua lại. Id lạ bị loại, trùng bị gộp.
+ */
+export function migrateOwnedSceneIds(
+  rawOwned: unknown,
+  currentId: SceneStyleId,
+  capexLog: Array<{ label?: unknown }> | undefined,
+): SceneStyleId[] {
+  const owned = new Set<SceneStyleId>([DEFAULT_SCENE_STYLE_ID, currentId]);
+  if (Array.isArray(rawOwned)) {
+    for (const id of rawOwned) {
+      const style = TAVERN_SCENE_STYLES.find((s) => s.id === id);
+      if (style) owned.add(style.id);
+    }
+  }
+  for (const entry of capexLog ?? []) {
+    const label = typeof entry?.label === "string" ? entry.label : "";
+    const match = /^(?:Chuyển cảnh quán|Mua cảnh quán lần đầu):\s*(.+)$/.exec(label);
+    if (!match) continue;
+    const style = TAVERN_SCENE_STYLES.find((s) => s.name === match[1]?.trim());
+    if (style) owned.add(style.id);
+  }
+  // Giữ thứ tự catalog cho ổn định khi hiển thị/lưu.
+  return TAVERN_SCENE_STYLES.filter((s) => owned.has(s.id)).map((s) => s.id);
+}
+
+/** Giá mua MỘT LẦN của cảnh chưa sở hữu: phí chuyển + cọc chênh so với cọc đang giữ. */
+export function sceneFirstPurchaseK(target: TavernSceneStyle, depositHeldK: number): {
+  relocationK: number; depositDeltaK: number; totalK: number;
+} {
+  const depositDeltaK = Math.max(0, target.depositK - depositHeldK);
+  return { relocationK: target.relocationK, depositDeltaK, totalK: target.relocationK + depositDeltaK };
+}
+
 /** Chuẩn hoá ownerOps từ save cũ/thiếu trường mà không mất dữ liệu. */
 export function normalizeOwnerOps(raw: unknown, day: number): OwnerOpsState {
   const base = defaultOwnerOpsState(day);
   if (!raw || typeof raw !== "object") return base;
   const r = raw as Partial<OwnerOpsState>;
+  const currentId = sceneStyleById(r.sceneStyleId).id;
+  const capexLog = Array.isArray(r.capexLog) ? r.capexLog.slice(-60) : [];
   const out: OwnerOpsState = {
     ...base,
-    sceneStyleId: sceneStyleById(r.sceneStyleId).id,
+    sceneStyleId: currentId,
+    ownedSceneIds: migrateOwnedSceneIds(
+      r.ownedSceneIds, currentId, Array.isArray(r.capexLog) ? r.capexLog : []),
     sceneChangedDay: typeof r.sceneChangedDay === "number" ? r.sceneChangedDay : day,
     upgrades: r.upgrades && typeof r.upgrades === "object" ? r.upgrades : {},
     discounts: r.discounts && typeof r.discounts === "object" ? r.discounts : {},
     marketingKPerDay: typeof r.marketingKPerDay === "number"
       ? Math.max(0, Math.min(5000, r.marketingKPerDay)) : 0,
     ledger: Array.isArray(r.ledger) ? r.ledger.slice(-90) : [],
-    capexLog: Array.isArray(r.capexLog) ? r.capexLog.slice(-60) : [],
+    capexLog,
     rent: { ...base.rent, ...(r.rent && typeof r.rent === "object" ? r.rent : {}) },
     compliance: {
       ...base.compliance,

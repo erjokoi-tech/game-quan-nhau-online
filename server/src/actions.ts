@@ -13,9 +13,9 @@ import {
   type MarketLot, type MarketQuality, type MarketTransport, type OwnerMarketState,
 } from "./marketCatalog";
 import {
-  PERMITS, activeUpgradeLevel, materialById, materialsForTrack, normalizeOwnerOps,
-  repairCostK, sceneStyleById, upgradeBuildDays, upgradeCostK, upgradeReqLevel,
-  upgradeTrackById,
+  DEFAULT_SCENE_STYLE_ID, PERMITS, activeUpgradeLevel, materialById, materialsForTrack,
+  normalizeOwnerOps, repairCostK, sceneFirstPurchaseK, sceneStyleById,
+  upgradeBuildDays, upgradeCostK, upgradeReqLevel, upgradeTrackById,
 } from "./ownerOpsCatalog";
 
 /**
@@ -433,6 +433,7 @@ interface SaveShape {
   ownerKaraoke?: { speakerLevel?: unknown; rentalPrice?: unknown; volumeLimit?: unknown; curfewHour?: unknown };
   ownerSettings?: { uniformTheme?: unknown; vipFeeMul?: unknown; vipMinSpend?: unknown };
   guestRequests?: unknown;
+  ownerOps?: unknown;
   market?: {
     planDay?: unknown; menuPlan?: unknown; lastMenuPlan?: unknown;
     inventory?: unknown; boughtToday?: unknown; spendTodayK?: unknown;
@@ -2710,6 +2711,32 @@ export const Actions = {
           error: "Tiến trình đã được lưu từ nơi khác. Tải lại để đồng bộ bản mới nhất.",
         };
       }
+      // Quyền sở hữu cảnh quán do SERVER giữ: client không tự thêm cảnh đã
+      // sở hữu, không tự chuyển sang cảnh chưa mua, và không xóa được danh
+      // sách đã mua. Save đầu tiên chỉ sở hữu cảnh ban đầu. Di trú save cũ
+      // (cảnh đang ở + sổ chi phí) nằm trong normalizeOwnerOps.
+      try {
+        const parsed = JSON.parse(stateJsonToStore) as Record<string, unknown>;
+        const inner = ("state" in parsed && parsed.state && typeof parsed.state === "object"
+          ? parsed.state : parsed) as Record<string, unknown>;
+        const prevState = existing ? unwrapSave(existing.stateJson) : null;
+        const prevDay = prevState && typeof prevState.day === "number" ? prevState.day : 1;
+        const authoritative = prevState ? normalizeOwnerOps(prevState.ownerOps, prevDay) : null;
+        const ownedIds: string[] = authoritative
+          ? authoritative.ownedSceneIds : [DEFAULT_SCENE_STYLE_ID];
+        const fallbackScene = authoritative ? authoritative.sceneStyleId : DEFAULT_SCENE_STYLE_ID;
+        const opsRaw = inner.ownerOps;
+        if (!opsRaw || typeof opsRaw !== "object" || Array.isArray(opsRaw)) {
+          if (authoritative) inner.ownerOps = authoritative;
+        } else {
+          const ops = opsRaw as Record<string, unknown>;
+          ops.ownedSceneIds = ownedIds;
+          if (typeof ops.sceneStyleId !== "string" || !ownedIds.includes(ops.sceneStyleId)) {
+            ops.sceneStyleId = fallbackScene;
+          }
+        }
+        stateJsonToStore = JSON.stringify(parsed);
+      } catch { /* unwrapSave đã kiểm tra JSON ở trên */ }
       if (existing) {
         const prev = unwrapSave(existing.stateJson);
         if (prev && typeof prev.xp === "number" && typeof state.xp === "number"
@@ -3004,7 +3031,7 @@ export const Actions = {
   }),
 
   ownerOpsPurchase: defineAction({
-    description: "Chủ quán đổi cảnh quán, nâng cấp/sửa chữa theo vật liệu hoặc làm hồ sơ tuân thủ; máy chủ kiểm tra tiền, cấp và thời gian chờ.",
+    description: "Chủ quán mua cảnh quán lần đầu (sở hữu vĩnh viễn, quay lại đổi miễn phí), nâng cấp/sửa chữa theo vật liệu hoặc làm hồ sơ tuân thủ; máy chủ kiểm tra tiền và cấp.",
     request: z.object({
       token: z.string().min(1).max(200),
       baseVersion: z.number().int().min(0),
@@ -3050,27 +3077,40 @@ export const Actions = {
         if (!args.sceneStyleId || target.id !== args.sceneStyleId) {
           return fail("Cảnh quán không hợp lệ.", loaded.version);
         }
-        if (target.id === ops.sceneStyleId) return fail("Quán đang ở cảnh này rồi.", loaded.version);
-        if (level < target.reqLevel) {
+        if (target.id === ops.sceneStyleId) {
+          return fail("Quán đang ở cảnh này rồi — không tính phí gì thêm.", loaded.version);
+        }
+        // Sở hữu vĩnh viễn: cảnh đã mua (kể cả cảnh ban đầu và cảnh di trú
+        // từ save cũ) quay lại đổi ngay MIỄN PHÍ, không mua lại, không cọc,
+        // không phí chuyển. Chỉ cảnh chưa sở hữu mới trả một lần.
+        const alreadyOwned = ops.ownedSceneIds.includes(target.id);
+        if (!alreadyOwned && level < target.reqLevel) {
           return fail(`${target.name} mở ở Level ${target.reqLevel}, quán đang Lv${level}.`, loaded.version);
         }
-        // Đổi nhà ngay: không còn thời gian chờ giữa hai lần chuyển cảnh.
-        const depositDelta = Math.max(0, target.depositK - ops.rent.depositK);
-        totalK = target.relocationK + depositDelta;
+        const price = sceneFirstPurchaseK(target, ops.rent.depositK);
+        totalK = alreadyOwned ? 0 : price.totalK;
         if (money < totalK) {
-          return fail(`Chuyển sang ${target.name} cần ${totalK.toLocaleString("vi-VN")}k (phí chuyển + cọc chênh), tiền quán còn ${money.toLocaleString("vi-VN")}k.`, loaded.version);
+          return fail(`Mua lần đầu ${target.name} cần ${totalK.toLocaleString("vi-VN")}k (phí chuyển ${price.relocationK}k + cọc chênh ${price.depositDeltaK}k), tiền quán còn ${money.toLocaleString("vi-VN")}k.`, loaded.version);
         }
         ops.sceneStyleId = target.id;
+        if (!alreadyOwned) ops.ownedSceneIds = [...ops.ownedSceneIds, target.id];
         ops.sceneChangedDay = day;
-        ops.rent.depositK = target.depositK;
-        // Kỳ thuê mới bắt đầu từ ngày chuyển; giữ quan hệ chủ nhà, xoá hẹn cũ.
-        ops.rent.nextDueDay = day + 7;
-        ops.rent.promiseDay = null;
-        ops.rent.installments = [];
+        // Cọc đã đóng một lần thì giữ mức cao nhất từng đóng, không đóng lại.
+        ops.rent.depositK = Math.max(ops.rent.depositK, target.depositK);
+        // Kỳ thuê KHÔNG reset khi đổi cảnh (tránh né tiền nhà bằng đổi qua
+        // lại miễn phí): tới hạn, hóa đơn tính thuê của cảnh đang ở.
+        // Hóa đơn chủ nhà đang chờ dựng lại theo cảnh mới.
         if (ops.pendingEvent?.kind === "landlord") ops.pendingEvent = null;
-        capexLabel = `Chuyển cảnh quán: ${target.name}`;
-        receipt.push(`${target.icon} Đã đổi nhà ngay sang ${target.name}: ${target.layoutLabel}, thuê ${target.rentKPerDay}k/ngày, khách ${target.footfallPct}%, chi tiêu ×${target.spendMul}.`);
-        receipt.push(`Phí chuyển ${target.relocationK}k + cọc chênh ${depositDelta}k = ${totalK}k. Kho/nhân viên/nâng cấp giữ nguyên.`);
+        capexLabel = alreadyOwned
+          ? `Đổi về cảnh đã sở hữu: ${target.name}`
+          : `Mua cảnh quán lần đầu: ${target.name}`;
+        receipt.push(`${target.icon} Đã đổi nhà ngay sang ${target.name}: ${target.layoutLabel}, khách ${target.footfallPct}%, chi tiêu ×${target.spendMul}.`);
+        if (alreadyOwned) {
+          receipt.push(`✅ ${target.name} đã thuộc sở hữu của quán từ trước — đổi ngay miễn phí 0k, không mua lại, không cọc/phí chuyển.`);
+        } else {
+          receipt.push(`Mua lần đầu: phí chuyển ${price.relocationK}k + cọc chênh ${price.depositDeltaK}k = ${totalK}k. Từ nay ${target.name} thuộc sở hữu vĩnh viễn, quay lại không phải mua nữa.`);
+        }
+        receipt.push(`Thuê vận hành của cảnh đang ở: ${target.rentKPerDay}k/ngày (kỳ 7 ngày ${(target.rentKPerDay * 7).toLocaleString("vi-VN")}k), tới hạn ngày ${ops.rent.nextDueDay} — đây là tiền thuê theo kỳ, không phải tiền mua lại. Kho/nhân viên/nâng cấp giữ nguyên.`);
       } else if (args.kind === "upgrade" || args.kind === "repair") {
         const track = args.trackId ? upgradeTrackById(args.trackId) : undefined;
         if (!track) return fail("Hạng mục nâng cấp không hợp lệ.", loaded.version);
@@ -3121,7 +3161,11 @@ export const Actions = {
       }
 
       state.money = money - totalK;
-      ops.capexLog = [...ops.capexLog, { day, amountK: totalK, label: capexLabel }].slice(-60);
+      // Đổi về cảnh đã sở hữu (0k) không ghi capex để khỏi nhiễu sổ lãi lỗ;
+      // quyền sở hữu nằm ở ownedSceneIds, không phụ thuộc dòng sổ này.
+      if (totalK > 0) {
+        ops.capexLog = [...ops.capexLog, { day, amountK: totalK, label: capexLabel }].slice(-60);
+      }
       state.ownerOps = ops;
       const log = Array.isArray(state.log)
         ? state.log.filter((x): x is string => typeof x === "string") : [];
