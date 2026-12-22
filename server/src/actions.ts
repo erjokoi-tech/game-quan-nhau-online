@@ -159,6 +159,11 @@ function sanitizeGoogleUsername(email: string): string {
   return base.slice(0, 24);
 }
 
+function isBootstrapAdmin(username: string): boolean {
+  const envAdmin = (process.env.ADMIN_USERNAME ?? "").trim().toLowerCase();
+  return !!envAdmin && username.trim().toLowerCase() === envAdmin;
+}
+
 /** Exact age on today's date in Asia/Saigon. Returns -1 for invalid/future dates. */
 function exactAge(dob: string): number {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dob);
@@ -2608,6 +2613,7 @@ export const Actions = {
         passwordHash: await hashPassword(args.password, salt),
         salt,
         dob: args.dob,
+        role: isBootstrapAdmin(username) ? "admin" : "user",
       }).returning();
       if (!account) return fail("Không tạo được tài khoản, thử lại nhé.");
       await notifyAdminsOfRegistration(ctx, {
@@ -2662,6 +2668,10 @@ export const Actions = {
       }
       if (account.locked === 1) {
         return fail("Tài khoản đang bị khóa. Liên hệ quản trị viên của quán để mở khóa nhé.");
+      }
+      if (isBootstrapAdmin(account.username) && account.role !== "admin") {
+        await db.update(schema.accounts).set({ role: "admin" }).where(eq(schema.accounts.id, account.id));
+        account.role = "admin";
       }
       const settings = await systemSettings(ctx);
       if (settings.maintenanceMode && account.role !== "admin") {
@@ -2827,6 +2837,7 @@ export const Actions = {
         passwordHash: await hashPassword(randomPassword, salt),
         salt,
         dob: args.dob,
+        role: isBootstrapAdmin(chosenUsername) ? "admin" : "user",
       }).returning();
       if (!account) return fail("Không tạo được tài khoản Gmail, thử lại nhé.");
       await notifyAdminsOfRegistration(ctx, {
