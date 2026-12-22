@@ -1,0 +1,68 @@
+# Stack test hosting miễn phí (Oracle Cloud Always Free VM hoặc máy local).
+# API service là bản tách độc lập từ server actions của artifact;
+# chưa deploy cho tới khi người dùng duyệt sau test local.
+services:
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile.api
+    environment:
+      PORT: "8080"
+      MAX_ACCOUNTS: "${MAX_ACCOUNTS:-10000}"
+      MAX_CONCURRENT: "${MAX_CONCURRENT:-10000}"
+      SESSION_TTL_DAYS: "${SESSION_TTL_DAYS:-30}"
+      DATABASE_URL: "postgres://game:${POSTGRES_PASSWORD}@pgbouncer:6432/game_quan_nhau"
+      REDIS_URL: "redis://redis:6379"
+    depends_on:
+      - postgres
+      - redis
+      - pgbouncer
+    restart: unless-stopped
+    # scale ngang khi cần: docker compose up -d --scale api=3
+    # (Caddy tự cân bằng tải qua DNS nội bộ của compose)
+
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: game_quan_nhau
+      POSTGRES_USER: game
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    restart: unless-stopped
+
+  pgbouncer:
+    image: edoburu/pgbouncer:latest
+    environment:
+      DATABASE_URL: "postgres://game:${POSTGRES_PASSWORD}@postgres:5432/game_quan_nhau"
+      POOL_MODE: transaction
+      MAX_CLIENT_CONN: "2000"
+      DEFAULT_POOL_SIZE: "20"
+    depends_on:
+      - postgres
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "256mb", "--maxmemory-policy", "allkeys-lru"]
+    volumes:
+      - redisdata:/data
+    restart: unless-stopped
+
+  caddy:
+    image: caddy:2-alpine
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddydata:/data
+      - ../client/dist:/srv/client:ro
+    depends_on:
+      - api
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  redisdata:
+  caddydata:

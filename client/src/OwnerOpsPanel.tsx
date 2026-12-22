@@ -1,0 +1,1281 @@
+import { useMemo, useState } from "react";
+import { DISHES, tierForLevel, type GameState } from "./gameData";
+import {
+  MATERIALS, PERMITS, TAVERN_SCENE_STYLES, UPGRADE_TRACKS,
+  activeUpgradeLevel, complianceRisks, complianceScore, defaultOwnerOpsState, computeFinanceModel,
+  expectedFineKPerDay, materialById, materialsForTrack, noiseDbEstimate, opsHash,
+  rentBillK, repairCostK, sceneStyleById, summarizeLedger, upgradeBuildDays,
+  upgradeConditionPct, upgradeCostK, upgradeDailyCosts, upgradeReqLevel,
+  type ComplianceEvent, type ComplianceInputs, type ComplianceKind,
+  type OwnerOpsState, type SceneStyleId, type UpgradeTrackId,
+} from "../../server/src/ownerOpsCatalog";
+import { ingredientById, recipeForDish } from "../../server/src/marketCatalog";
+import { dishExpiryList, expiryLabel, lotWarnings, menuIsStale } from "./expiry";
+import {
+  AlertTriangle, Building2, Calculator, CalendarClock, ClipboardCheck,
+  Hammer, Landmark, LayoutGrid, ShieldCheck, Store, Timer, Wallet,
+} from "lucide-react";
+
+export type OwnerOpsTab = "expiry" | "scene" | "upgrade" | "finance" | "compliance";
+export interface OwnerOpsPurchaseReq {
+  kind: "scene" | "upgrade" | "repair" | "permit";
+  sceneStyleId?: string;
+  trackId?: string;
+  materialId?: string;
+  permitId?: string;
+}
+
+const fmt = (k: number) => `${Math.round(k).toLocaleString("vi-VN")}k`;
+const fmtSigned = (k: number) => `${k >= 0 ? "+" : "−"}${fmt(Math.abs(k))}`;
+
+export function complianceInputsOf(game: GameState, tables: number): ComplianceInputs {
+  const lots = lotWarnings(game);
+  return {
+    day: game.day,
+    scene: sceneStyleById(game.ownerOps?.sceneStyleId),
+    tables,
+    expiredCount: lots.filter((w) => w.status === "expired").length
+      + dishExpiryList(game).filter((d) => d.status === "expired" && d.planned > 0).length,
+    expiringTodayCount: lots.filter((w) => w.status === "today").length,
+    karaokeVolumeLimit: game.ownerKaraoke?.volumeLimit ?? 80,
+    karaokeCurfewHour: game.ownerKaraoke?.curfewHour ?? 23,
+    speakerLevel: game.ownerKaraoke?.speakerLevel ?? 1,
+  };
+}
+
+const KIND_META: Record<ComplianceKind, { title: string; speaker: string; icon: string; dialogue: string }> = {
+  landlord: { title: "Chủ nhà thu tiền thuê", speaker: "Ông Sáu — chủ nhà", icon: "🏠", dialogue: "Con ơi, tới kỳ tiền nhà rồi. Mình xem hóa đơn rõ ràng rồi tính tiếp nghe." },
+  sidewalk: { title: "Nhắc trật tự vỉa hè", speaker: "Chị tổ trưởng dân phố", icon: "🚶", dialogue: "Bàn ghế/biển hiệu đang lấn lối đi bộ. Quán thu vào trong vạch giúp chị nhé." },
+  noise: { title: "Hàng xóm nhắc tiếng ồn", speaker: "Bác Năm — hàng xóm", icon: "🔊", dialogue: "Karaoke khuya quá, nhà bác có người già. Giảm âm lượng và ngừng sớm giúp bác." },
+  smoke: { title: "Nhắc khói bếp", speaker: "Cô Tư — nhà bên", icon: "💨", dialogue: "Khói bếp than bay thẳng vào nhà cô. Quán tính cách hút khói giúp cô với." },
+  hygiene: { title: "Kiểm tra vệ sinh (mô phỏng)", speaker: "Anh cán bộ vệ sinh khu phố", icon: "🧼", dialogue: "Mình kiểm tra bếp, kho và khu rửa tay theo danh sách này nhé." },
+  expiry: { title: "Kiểm tra hạn thực phẩm (mô phỏng)", speaker: "Chị cán bộ an toàn thực phẩm", icon: "⏰", dialogue: "Có nguyên liệu/món quá hạn trong kho hoặc menu. Phải loại bỏ ngay, không được bán." },
+  fire: { title: "Kiểm tra PCCC (mô phỏng)", speaker: "Anh tổ PCCC khu phố", icon: "🧯", dialogue: "Bình chữa cháy, lối thoát và biển báo cần đầy đủ trước khi quán đông." },
+  signage: { title: "Nhắc biển hiệu", speaker: "Chị tổ trưởng dân phố", icon: "🪧", dialogue: "Biển hiệu đang che lối đi/chưa đúng vị trí. Mình chỉnh lại cho gọn nhé." },
+  parking: { title: "Nhắc đỗ xe", speaker: "Anh dân phòng khu phố", icon: "🛵", dialogue: "Xe khách đỗ tràn xuống lòng đường, dễ kẹt xe ở góc quán." },
+  waste: { title: "Nhắc rác & nước thải", speaker: "Cô lao công khu phố", icon: "♻️", dialogue: "Rác và nước rửa để trước quán gây mùi. Phân loại và dọn gọn giúp cô." },
+};
+
+export function buildComplianceEvent(
+  game: GameState, tables: number, kind: ComplianceKind,
+): ComplianceEvent {
+  const ops = game.ownerOps!;
+  const input = complianceInputsOf(game, tables);
+  const risks = complianceRisks(ops, input);
+  const meta = KIND_META[kind];
+  const violations = ops.compliance.violations[kind] ?? 0;
+  const severity = (violations >= 2 ? 3 : violations >= 1 ? 2 : 1) as 1 | 2 | 3;
+  const risk = risks.find((r) => r.kind === kind);
+  const checklist: ComplianceEvent["checklist"] = [];
+  if (kind === "landlord") {
+    const bill = rentBillK(ops, game.day);
+    checklist.push(
+      { label: `Tiền thuê 7 ngày — ${input.scene.name}`, ok: bill.overdueDays === 0, detail: fmt(bill.rentK) },
+      { label: "Điện nước/phí mặt bằng kỳ này", ok: true, detail: fmt(bill.utilitiesK) },
+      { label: "Phí chậm (2%/ngày quá hạn, mô phỏng)", ok: bill.lateFeeK === 0, detail: bill.lateFeeK ? fmt(bill.lateFeeK) : "Chưa quá hạn" },
+      { label: "Tiền cọc đang giữ", ok: true, detail: fmt(ops.rent.depositK) },
+      { label: "Quan hệ với chủ nhà", ok: ops.rent.relationship >= 50, detail: `${ops.rent.relationship}/100` },
+    );
+    return {
+      id: `rent-${game.day}-${ops.rent.nextDueDay}`, kind, day: game.day,
+      severity: bill.overdueDays >= 3 ? 3 : bill.overdueDays > 0 ? 2 : 1,
+      title: meta.title, speaker: meta.speaker,
+      dialogue: bill.overdueDays > 0
+        ? `Quán đã quá hạn ${bill.overdueDays} ngày rồi con. Mình thanh toán hoặc hẹn rõ ngày giúp ông.`
+        : meta.dialogue,
+      checklist, amountK: bill.totalK, dueDay: ops.rent.nextDueDay,
+    };
+  }
+  const okByKind: Record<string, Array<[string, boolean, string]>> = {
+    sidewalk: [
+      ["Lối đi bộ thông thoáng", ops.compliance.layoutMode === "inside", ops.compliance.layoutMode === "inside" ? "Bàn trong ranh giới" : "Bàn còn ra vỉa hè"],
+      ["Vạch ranh giới vỉa hè", ops.compliance.boundaryOn, ops.compliance.boundaryOn ? "Đã kẻ vạch" : "Chưa kẻ vạch"],
+      ["Hồ sơ sử dụng vỉa hè (mô phỏng)", !!ops.compliance.permits["via-he"], ops.compliance.permits["via-he"] ? "Đã có" : "Chưa có"],
+    ],
+    noise: [
+      ["Âm lượng ước tính", noiseDbEstimate(ops, input) <= ops.compliance.noiseLimitDb, `${noiseDbEstimate(ops, input)} dB / giới hạn ${ops.compliance.noiseLimitDb} dB`],
+      ["Giờ ngừng karaoke", input.karaokeCurfewHour <= 23, `${input.karaokeCurfewHour}h`],
+      ["Cách âm", activeUpgradeLevel(ops, "sound", game.day) >= 2, `Cấp ${activeUpgradeLevel(ops, "sound", game.day)}/5`],
+    ],
+    hygiene: [
+      ["Khu sơ chế/rửa tay", activeUpgradeLevel(ops, "hygiene", game.day) >= 2, `Cấp vệ sinh ${activeUpgradeLevel(ops, "hygiene", game.day)}/5`],
+      ["Hồ sơ ATTP (mô phỏng)", !!ops.compliance.permits.attp, ops.compliance.permits.attp ? "Đã có" : "Chưa có"],
+      ["Hàng quá hạn trong kho", input.expiredCount === 0, input.expiredCount ? `${input.expiredCount} mục quá hạn` : "Sạch"],
+    ],
+    expiry: [
+      ["Nguyên liệu quá hạn", input.expiredCount === 0, input.expiredCount ? `${input.expiredCount} mục phải loại bỏ` : "Không có"],
+      ["Hàng hết hạn hôm nay", input.expiringTodayCount === 0, `${input.expiringTodayCount} lô hết hạn hôm nay`],
+      ["Kho lạnh", activeUpgradeLevel(ops, "cold", game.day) >= 2, `Cấp ${activeUpgradeLevel(ops, "cold", game.day)}/5`],
+    ],
+    fire: [
+      ["Thiết bị PCCC (mô phỏng)", activeUpgradeLevel(ops, "safety", game.day) >= 2, `Cấp an toàn ${activeUpgradeLevel(ops, "safety", game.day)}/5`],
+      ["Hồ sơ PCCC (mô phỏng)", !!ops.compliance.permits.pccc, ops.compliance.permits.pccc ? "Đã có" : "Chưa có"],
+      ["Lối thoát thông thoáng", ops.compliance.layoutMode !== "sidewalk", ops.compliance.layoutMode],
+    ],
+  };
+  const rows = okByKind[kind] ?? [
+    ["Hiện trạng quán", (risk?.riskPct ?? 50) < 45, risk?.reason ?? ""],
+    ["Nâng cấp liên quan", activeUpgradeLevel(ops, kind === "smoke" ? "kitchen" : kind === "signage" ? "facade" : "hygiene", game.day) >= 2, "Xem tab Nâng cấp"],
+    ["Số lần bị nhắc trước", violations === 0, `${violations} lần`],
+  ];
+  for (const [label, ok, detail] of rows) checklist.push({ label, ok, detail });
+  const fine = Math.round((risk?.fineK ?? 300) * (severity === 1 ? 0.5 : severity === 2 ? 1 : 1.8));
+  return {
+    id: `${kind}-${game.day}-${violations}`, kind, day: game.day, severity,
+    title: meta.title, speaker: meta.speaker, dialogue: meta.dialogue,
+    checklist, amountK: fine, dueDay: game.day + 2,
+  };
+}
+
+/** Sự kiện đến hạn tự nhiên: tiền nhà trước, sau đó rủi ro cao nhất (có cooldown). */
+export function dueComplianceEvent(game: GameState, tables: number): ComplianceEvent | null {
+  const ops = game.ownerOps;
+  if (!ops || ops.pendingEvent) return null;
+  const installmentDue = ops.rent.installments.some((i) => i.dueDay <= game.day);
+  if (game.day >= ops.rent.nextDueDay || installmentDue) {
+    return buildComplianceEvent(game, tables, "landlord");
+  }
+  if (game.day - ops.compliance.lastEventDay < 3) return null;
+  const input = complianceInputsOf(game, tables);
+  const risks = complianceRisks(ops, input).filter((r) => r.riskPct >= 42);
+  for (const risk of risks) {
+    const roll = opsHash(`${game.day}|${ops.sceneStyleId}|${risk.kind}`) % 100;
+    if (roll < risk.riskPct) return buildComplianceEvent(game, tables, risk.kind);
+  }
+  return null;
+}
+
+export function complianceEventVisual(event: ComplianceEvent) {
+  const meta = KIND_META[event.kind];
+  return {
+    key: event.id,
+    animation: "argue" as const,
+    locationId: event.kind === "landlord" ? "table" as const
+      : event.kind === "noise" || event.kind === "sidewalk" ? "sidewalk" as const
+      : "street" as const,
+    icon: meta.icon,
+    severity: event.severity + 1,
+    tone: "tense" as const,
+    speaker: event.speaker,
+    dialogueText: event.dialogue,
+    escalated: event.severity >= 3,
+  };
+}
+
+export function OwnerOpsPanel({ game, level, tables, initialTab, mutate, onPurchase, onOpenMarket, onPreviewScene, onMeetNpc, errandReady, onStartErrand }: {
+  game: GameState;
+  level: number;
+  tables: number;
+  initialTab: OwnerOpsTab;
+  mutate: (fn: (g: GameState, msgs: string[]) => void) => void;
+  onPurchase: (req: OwnerOpsPurchaseReq) => Promise<{ ok: boolean; error: string | null; receipt: string[] }>;
+  onOpenMarket: () => void;
+  onPreviewScene: (styleId: SceneStyleId) => void;
+  onMeetNpc: () => void;
+  /** Đã đi gặp NPC tương ứng hôm nay chưa (không xử lý giấy tờ từ xa). */
+  errandReady: (kind: string) => boolean;
+  onStartErrand: (kind: string, label: string) => void;
+}) {
+  const ops = game.ownerOps ?? defaultOwnerOpsState(game.day);
+  const [tab, setTab] = useState<OwnerOpsTab>(initialTab);
+  const [busy, setBusy] = useState("");
+  const [notice, setNotice] = useState("");
+  const [scenePick, setScenePick] = useState<SceneStyleId>(ops.sceneStyleId);
+  const [trackPick, setTrackPick] = useState<UpgradeTrackId>("facade");
+  const [materialPick, setMaterialPick] = useState<string>("");
+  const scene = sceneStyleById(ops.sceneStyleId);
+  const input = useMemo(() => complianceInputsOf(game, tables), [game, tables]);
+  const lots = lotWarnings(game);
+  const dishes = dishExpiryList(game);
+  const stale = menuIsStale(game);
+
+  const buy = async (req: OwnerOpsPurchaseReq, label: string) => {
+    const errandKind = req.kind === "upgrade" || req.kind === "repair" ? "material"
+      : req.kind === "permit" ? "authority" : "landlord";
+    if (!errandReady(errandKind)) {
+      onStartErrand(errandKind,
+        errandKind === "material" ? "Gặp người bán vật liệu / thợ thi công"
+          : errandKind === "authority" ? "Tới tổ dân phố làm giấy tờ"
+            : "Gặp chủ nhà bàn chuyện mặt bằng");
+      return;
+    }
+    setBusy(label);
+    setNotice("");
+    try {
+      const r = await onPurchase(req);
+      setNotice(r.ok ? (r.receipt.join(" · ") || "Đã xong.") : (r.error ?? "Không thực hiện được."));
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const tabs: Array<[OwnerOpsTab, string, typeof Timer]> = [
+    ["expiry", "Hạn dùng", Timer],
+    ["scene", "Cảnh quán", LayoutGrid],
+    ["upgrade", "Nâng cấp", Hammer],
+    ["finance", "Lãi lỗ · hoà vốn", Calculator],
+    ["compliance", "Chủ nhà · tuân thủ", ShieldCheck],
+  ];
+
+  return (
+    <section className="px-panel mt-2 p-3" aria-label="Vận hành quán của chủ quán">
+      <div className="flex flex-wrap items-center gap-2">
+        <h3 className="flex items-center gap-1.5 text-base font-extrabold">
+          <Store size={18} className="text-amber-400" /> Vận hành quán
+        </h3>
+        <span className="rounded-full bg-black/40 px-2 py-0.5 text-[11px] font-bold">
+          {scene.icon} {scene.name} · thuê {fmt(scene.rentKPerDay)}/ngày
+        </span>
+        <span className="rounded-full bg-black/40 px-2 py-0.5 text-[11px] font-bold">
+          Tiền quán {fmt(game.money)}
+        </span>
+        {ops.compliance.closedUntilDay >= game.day && (
+          <span className="rounded-full bg-red-800 px-2 py-0.5 text-[11px] font-black text-red-50">
+            Tạm đóng tới hết ngày {ops.compliance.closedUntilDay}
+          </span>
+        )}
+      </div>
+      <div className="mt-2 flex gap-1 overflow-x-auto pb-1" role="tablist" aria-label="Mục vận hành quán">
+        {tabs.map(([id, label, Icon]) => (
+          <button key={id} type="button" role="tab" aria-selected={tab === id}
+            aria-label={label} onClick={() => setTab(id)}
+            className={`flex shrink-0 items-center gap-1 rounded-full px-2.5 py-1.5 text-[11px] font-extrabold ${
+              tab === id ? "bg-amber-600 text-[#2a1a05]" : "bg-black/45 text-amber-50 ring-1 ring-amber-100/20"}`}>
+            <Icon size={13} /> {label}
+            {id === "expiry" && lots.some((w) => w.status !== "soon") && (
+              <span className="rounded-full bg-red-600 px-1 text-[10px] text-white">
+                {lots.filter((w) => w.status !== "soon").length}
+              </span>
+            )}
+            {id === "compliance" && ops.pendingEvent && (
+              <span className="rounded-full bg-red-600 px-1 text-[10px] text-white">!</span>
+            )}
+          </button>
+        ))}
+      </div>
+      {notice && (
+        <p role="status" className="mt-2 rounded-xl bg-black/45 px-3 py-2 text-xs font-bold text-amber-100 ring-1 ring-amber-100/20">
+          {notice}
+        </p>
+      )}
+
+      {tab === "expiry" && (
+        <div className="mt-2 space-y-2">
+          <p className="text-xs text-[var(--dim)]">
+            Sắp xếp theo hạn gần nhất. Hàng <b className="text-red-300">đã quá hạn không nấu/bán được</b> —
+            bỏ lô cũ, gỡ món khỏi menu hoặc mua tươi. Hàng hết hạn hôm nay nên bán ưu tiên/giảm giá.
+            Khách chỉ thấy “hết món”, không thấy chi tiết quá hạn.
+          </p>
+          {stale && (
+            <div className="rounded-xl border border-red-300/40 bg-red-950/50 p-2.5 text-xs font-bold text-red-100">
+              ⚠️ Thực đơn ngày {game.market?.planDay} đã quá hạn (hôm nay ngày {game.day}).
+              <button type="button" className="px-btn ml-2 bg-red-700 px-2.5 py-1 text-[11px] text-white"
+                aria-label="Bỏ thực đơn quá hạn và lên menu mới"
+                onClick={() => mutate((g, msgs) => {
+                  if (g.market) {
+                    g.market.lastMenuPlan = { ...g.market.menuPlan };
+                    g.market.menuPlan = {};
+                    g.market.planDay = g.day;
+                  }
+                  msgs.push("Đã bỏ thực đơn quá hạn. Lên menu mới ở Đi chợ nhé.");
+                })}>
+                Bỏ menu cũ, lên menu mới
+              </button>
+              <button type="button" className="px-btn ml-1.5 bg-black/50 px-2.5 py-1 text-[11px] text-amber-50"
+                onClick={onOpenMarket}>Đi chợ</button>
+            </div>
+          )}
+          <h4 className="text-xs font-black uppercase tracking-wide text-amber-300">Lô nguyên liệu sắp/đã hết hạn</h4>
+          {lots.length === 0 && <p className="text-xs text-[var(--dim)]">Kho không có lô nào hết hạn trong 1 ngày tới. Tốt!</p>}
+          <ul className="space-y-1.5">
+            {lots.map((w) => (
+              <li key={w.lot.id} className={`flex flex-wrap items-center gap-2 rounded-xl px-2.5 py-2 text-xs ring-1 ${
+                w.status === "expired" ? "bg-red-950/60 ring-red-300/40"
+                : w.status === "today" ? "bg-amber-950/60 ring-amber-300/40" : "bg-black/35 ring-amber-100/15"}`}>
+                <span className="font-extrabold">{w.icon} {w.ingredientName}</span>
+                <span>{w.lot.qty} {w.unit} · giá trị {fmt(w.valueK)}</span>
+                <span className={`rounded-full px-2 py-0.5 font-black ${w.status === "expired" ? "bg-red-600 text-white" : "bg-amber-600 text-[#2a1a05]"}`}>
+                  {expiryLabel(w.daysLeft)}
+                </span>
+                {w.status === "expired" && (
+                  <button type="button" aria-label={`Bỏ lô ${w.ingredientName} đã quá hạn`}
+                    className="px-btn ml-auto bg-red-700 px-2.5 py-1 text-[11px] text-white"
+                    onClick={() => mutate((g, msgs) => {
+                      if (!g.market) return;
+                      const lot = g.market.inventory.find((l) => l.id === w.lot.id);
+                      if (lot) g.ingredients = Math.max(0, g.ingredients - lot.qty);
+                      g.market.inventory = g.market.inventory.filter((l) => l.id !== w.lot.id);
+                      msgs.push(`Đã bỏ lô ${w.ingredientName} quá hạn (${fmt(w.valueK)} hao hụt). Mua tươi ở chợ để bán tiếp.`);
+                    })}>
+                    Bỏ lô quá hạn
+                  </button>
+                )}
+                {w.status === "today" && (
+                  <span className="ml-auto text-[11px] font-bold text-amber-200">Nấu/bán hôm nay, mai là lãng phí</span>
+                )}
+              </li>
+            ))}
+          </ul>
+          <h4 className="pt-1 text-xs font-black uppercase tracking-wide text-amber-300">Món trong menu hôm nay theo hạn</h4>
+          <ul className="space-y-1.5">
+            {dishes.filter((d) => d.planned > 0 || d.status === "expired" || d.status === "today").slice(0, 14).map((d) => {
+              const discount = ops.discounts[d.dishId]?.day === game.day ? ops.discounts[d.dishId]!.pct : 0;
+              return (
+                <li key={d.dishId} className="rounded-xl bg-black/35 px-2.5 py-2 text-xs ring-1 ring-amber-100/15">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-extrabold">{DISHES.find((x) => x.id === d.dishId)?.icon} {d.dishName}</span>
+                    {d.planned > 0 && <span className="rounded-full bg-black/50 px-2 py-0.5 font-bold">menu {d.planned} phần</span>}
+                    <span className={`rounded-full px-2 py-0.5 font-black ${
+                      d.status === "expired" || d.status === "out" ? "bg-red-600 text-white"
+                      : d.status === "today" ? "bg-amber-600 text-[#2a1a05]" : "bg-emerald-700 text-emerald-50"}`}>
+                      {d.status === "expired" ? "Quá hạn — không bán" : d.status === "today" ? "Hết hạn hôm nay"
+                        : d.status === "soon" ? "Hết hạn ngày mai" : d.status === "out" ? "Hết nguyên liệu" : "Còn tươi"}
+                    </span>
+                    {discount > 0 && <span className="rounded-full bg-emerald-600 px-2 py-0.5 font-black text-emerald-950">Giảm {discount}% hôm nay</span>}
+                  </div>
+                  <p className="mt-1 text-[var(--dim)]">{d.detail}</p>
+                  <div className="mt-1.5 flex flex-wrap gap-1.5">
+                    {(d.status === "today" || d.status === "soon") && [10, 20, 30].map((pct) => (
+                      <button key={pct} type="button" aria-label={`Giảm giá ${d.dishName} ${pct}% hôm nay để bán trước khi hết hạn`}
+                        className={`rounded-full px-2.5 py-1 text-[11px] font-extrabold ${discount === pct ? "bg-emerald-500 text-emerald-950" : "bg-black/50 text-amber-50 ring-1 ring-amber-100/25"}`}
+                        onClick={() => mutate((g, msgs) => {
+                          if (!g.ownerOps) return;
+                          g.ownerOps.discounts[d.dishId] = { pct, day: g.day };
+                          msgs.push(`${d.dishName} giảm ${pct}% hôm nay để bán trước khi hết hạn.`);
+                        })}>
+                        Giảm {pct}%
+                      </button>
+                    ))}
+                    {d.planned > 0 && (
+                      <button type="button" aria-label={`Gỡ ${d.dishName} khỏi menu hôm nay`}
+                        className="rounded-full bg-black/50 px-2.5 py-1 text-[11px] font-extrabold text-red-200 ring-1 ring-red-200/30"
+                        onClick={() => mutate((g, msgs) => {
+                          if (g.market) delete g.market.menuPlan[d.dishId];
+                          msgs.push(`Đã gỡ ${d.dishName} khỏi menu hôm nay. Khách sẽ thấy món này hết/hôm nay không bán.`);
+                        })}>
+                        Gỡ khỏi menu
+                      </button>
+                    )}
+                    {(d.status === "expired" || d.status === "out") && (
+                      <button type="button" className="rounded-full bg-amber-600 px-2.5 py-1 text-[11px] font-extrabold text-[#2a1a05]"
+                        aria-label={`Đi chợ mua nguyên liệu tươi thay cho ${d.dishName}`} onClick={onOpenMarket}>
+                        Mua tươi thay thế
+                      </button>
+                    )}
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+          {dishes.every((d) => d.planned === 0) && (
+            <p className="text-xs text-[var(--dim)]">Chưa lên menu hôm nay — vào Đi chợ để chọn món, hệ thống sẽ cảnh báo hạn theo từng món.</p>
+          )}
+        </div>
+      )}
+
+      {tab === "scene" && (
+        <SceneTab game={game} level={level} ops={ops} pick={scenePick} setPick={setScenePick}
+          busy={busy} onBuy={(id) => void buy({ kind: "scene", sceneStyleId: id }, "scene")}
+          onPreview={onPreviewScene} />
+      )}
+
+      {tab === "upgrade" && (
+        <UpgradeTab game={game} level={level} ops={ops} trackPick={trackPick} setTrackPick={setTrackPick}
+          materialPick={materialPick} setMaterialPick={setMaterialPick} busy={busy}
+          onBuy={(trackId, materialId) => void buy({ kind: "upgrade", trackId, materialId }, "upgrade")}
+          onRepair={(trackId) => void buy({ kind: "repair", trackId }, "repair")} />
+      )}
+
+      {tab === "finance" && (
+        <FinanceTab game={game} level={level} tables={tables} ops={ops} mutate={mutate} />
+      )}
+
+      {tab === "compliance" && (
+        <ComplianceTab game={game} tables={tables} ops={ops} input={input} mutate={mutate}
+          busy={busy} onMeetNpc={onMeetNpc} setTab={setTab}
+          errandReady={errandReady} onStartErrand={onStartErrand}
+          onBuyPermit={(permitId) => void buy({ kind: "permit", permitId }, "permit")} />
+      )}
+    </section>
+  );
+}
+
+function ScenePreview({ styleId }: { styleId: SceneStyleId }) {
+  const s = sceneStyleById(styleId);
+  return (
+    <div className="relative h-28 overflow-hidden rounded-xl ring-1 ring-amber-100/25"
+      role="img" aria-label={`Xem trước cảnh ${s.name}: ${s.layoutLabel}, ${s.streetView}, ${s.lightingLabel}`}
+      style={{ background: `linear-gradient(180deg, ${s.sky} 0%, ${s.facade} 58%, #2b2118 100%)` }}>
+      <div className="absolute inset-x-3 top-2 rounded-md px-2 py-1 text-center text-[11px] font-black tracking-wide"
+        style={{ background: s.signBg, color: s.signFg }}>
+        {s.signText}
+      </div>
+      <div className="absolute inset-x-0 bottom-3 flex items-end justify-center gap-2 px-3">
+        {[0, 1, 2, 3].map((i) => (
+          <span key={i} className="block rounded-sm shadow"
+            style={{
+              width: s.id === "ven-song" || s.id === "oc-ven-bien" ? 34 : 26,
+              height: s.id === "rooftop" ? 30 : 18,
+              background: s.tableColor,
+              transform: s.id === "san-vuon" ? `translateY(${i % 2 ? 5 : 0}px) rotate(${i % 2 ? 4 : -4}deg)` : undefined,
+            }} />
+        ))}
+        <span className="block h-9 w-3 rounded-sm" style={{ background: s.accent }} aria-hidden="true" />
+      </div>
+      <div className="absolute bottom-1 left-2 rounded bg-black/60 px-1.5 py-0.5 text-[10px] font-bold text-amber-50">
+        {s.layoutLabel} · bếp {s.kitchenSide > 0 ? "bên phải" : "bên trái"}
+      </div>
+      <div className="absolute bottom-1 right-2 hidden rounded bg-black/60 px-1.5 py-0.5 text-[10px] font-bold text-amber-50 sm:block">
+        {s.cameraLabel}
+      </div>
+    </div>
+  );
+}
+
+function SceneTab({ game, level, ops, pick, setPick, busy, onBuy, onPreview }: {
+  game: GameState; level: number; ops: OwnerOpsState;
+  pick: SceneStyleId; setPick: (id: SceneStyleId) => void;
+  busy: string; onBuy: (id: SceneStyleId) => void; onPreview: (id: SceneStyleId) => void;
+}) {
+  const s = sceneStyleById(pick);
+  const current = ops.sceneStyleId === pick;
+  const cooldownLeft = Math.max(0, sceneStyleById(ops.sceneStyleId).cooldownDays - (game.day - ops.sceneChangedDay));
+  const locked = level < s.reqLevel;
+  return (
+    <div className="mt-2 space-y-2">
+      <p className="text-xs text-[var(--dim)]">
+        Mỗi cảnh quán là một <b>view 3D riêng</b>: bố cục bàn, mặt đường, biển hiệu, vị trí bếp,
+        xung quanh, ánh sáng và góc camera mở đầu đều khác. Đổi cảnh giữ nguyên tiến trình/kho/nhân viên/nâng cấp;
+        chỉ tốn phí chuyển + cọc chênh lệch (máy chủ kiểm tra) và có thời gian chờ giữa hai lần chuyển.
+      </p>
+      <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4" role="group" aria-label="Chọn cảnh quán">
+        {TAVERN_SCENE_STYLES.map((style) => (
+          <button key={style.id} type="button" aria-pressed={pick === style.id}
+            aria-label={`${style.name}${ops.sceneStyleId === style.id ? ", đang dùng" : ""}${level < style.reqLevel ? `, mở ở Level ${style.reqLevel}` : ""}, thuê ${fmt(style.rentKPerDay)} mỗi ngày`}
+            onClick={() => setPick(style.id)}
+            className={`rounded-xl px-2 py-2 text-left ring-1 ${pick === style.id ? "bg-amber-600 text-[#2a1a05] ring-amber-200" : "bg-black/40 text-amber-50 ring-amber-100/20"}`}>
+            <span className="block text-xs font-extrabold">{style.icon} {style.name}</span>
+            <span className="block text-[10px] font-bold opacity-80">
+              {ops.sceneStyleId === style.id ? "Đang dùng · " : ""}Lv{style.reqLevel} · thuê {fmt(style.rentKPerDay)}/ngày
+            </span>
+            <span className="block text-[10px] opacity-75">Khách {style.footfallPct}% · chi tiêu ×{style.spendMul}</span>
+          </button>
+        ))}
+      </div>
+      <ScenePreview styleId={pick} />
+      <div className="grid gap-1.5 text-xs sm:grid-cols-2">
+        <p className="rounded-xl bg-black/35 p-2.5 ring-1 ring-amber-100/15"><b>{s.icon} {s.name}.</b> {s.desc}</p>
+        <ul className="space-y-1 rounded-xl bg-black/35 p-2.5 ring-1 ring-amber-100/15">
+          <li>🧭 Bố cục: {s.layoutLabel} · {s.tableLabel}</li>
+          <li>🛣️ Mặt đường: {s.streetView} · {s.surroundings}</li>
+          <li>🔥 Bếp: {s.kitchenLabel} · 💡 {s.lightingLabel}</li>
+          <li>🎥 Camera: {s.cameraLabel}</li>
+          <li>👥 Khách: {s.customerMix} (kiên nhẫn {s.patiencePct >= 0 ? "+" : ""}{s.patiencePct}%, boa {s.tipPct >= 0 ? "+" : ""}{s.tipPct}%)</li>
+          <li>💸 Thuê {fmt(s.rentKPerDay)}/ngày (kỳ 7 ngày {fmt(s.rentKPerDay * 7)}) · cọc {fmt(s.depositK)} · chuyển {fmt(s.relocationK)}</li>
+        </ul>
+      </div>
+      <div className="flex flex-wrap gap-1.5">
+        <button type="button" className="px-btn bg-sky-700 px-3 py-2 text-xs text-white"
+          aria-label={`Xem cảnh ${s.name} trong 3D trước khi chọn`} onClick={() => onPreview(pick)}>
+          👀 Xem cảnh này trong 3D
+        </button>
+        {current ? (
+          <span className="rounded-xl bg-emerald-700/40 px-3 py-2 text-xs font-extrabold text-emerald-100">Quán đang ở cảnh này</span>
+        ) : (
+          <button type="button" disabled={locked || cooldownLeft > 0 || busy === "scene"}
+            aria-label={locked ? `${s.name} mở ở Level ${s.reqLevel}` : cooldownLeft > 0 ? `Còn ${cooldownLeft} ngày mới chuyển cảnh được` : `Chuyển quán sang ${s.name}`}
+            className="px-btn bg-amber-600 px-3 py-2 text-xs text-[#2a1a05]"
+            onClick={() => onBuy(pick)}>
+            {locked ? `Mở ở Lv${s.reqLevel}` : cooldownLeft > 0 ? `Chờ ${cooldownLeft} ngày để chuyển` : `Chuyển quán sang đây (${fmt(s.relocationK)} + cọc chênh)`}
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function UpgradeTab({ game, level, ops, trackPick, setTrackPick, materialPick, setMaterialPick, busy, onBuy, onRepair }: {
+  game: GameState; level: number; ops: OwnerOpsState;
+  trackPick: UpgradeTrackId; setTrackPick: (id: UpgradeTrackId) => void;
+  materialPick: string; setMaterialPick: (id: string) => void;
+  busy: string;
+  onBuy: (trackId: UpgradeTrackId, materialId: string) => void;
+  onRepair: (trackId: UpgradeTrackId) => void;
+}) {
+  const track = UPGRADE_TRACKS.find((t) => t.id === trackPick) ?? UPGRADE_TRACKS[0]!;
+  const state = ops.upgrades[track.id];
+  const curLevel = state?.level ?? 0;
+  const nextLevel = curLevel + 1;
+  const mats = materialsForTrack(track.id);
+  const material = mats.find((m) => m.id === materialPick) ?? mats[0] ?? MATERIALS[0]!;
+  const cost = nextLevel <= track.maxLevel ? upgradeCostK(track, nextLevel, material) : 0;
+  const req = upgradeReqLevel(track, nextLevel);
+  const daily = upgradeDailyCosts(ops, game.day);
+  return (
+    <div className="mt-2 space-y-2">
+      <p className="text-xs text-[var(--dim)]">
+        Nâng cấp hiện rõ trong 3D và tính vào lãi lỗ (bảo trì + khấu hao theo vật liệu).
+        Đã đầu tư {fmt(daily.investedK)} · bảo trì {fmt(daily.maintenanceK)}/ngày · khấu hao {fmt(daily.depreciationK)}/ngày.
+        Máy chủ kiểm tra tiền/cấp trước khi thi công.
+      </p>
+      <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-5" role="group" aria-label="Chọn hạng mục nâng cấp">
+        {UPGRADE_TRACKS.map((t) => {
+          const u = ops.upgrades[t.id];
+          const active = activeUpgradeLevel(ops, t.id, game.day);
+          const pending = u && game.day < u.readyDay;
+          return (
+            <button key={t.id} type="button" aria-pressed={trackPick === t.id}
+              aria-label={`${t.name}, cấp ${u?.level ?? 0} trên 5${pending ? `, đang thi công tới ngày ${u.readyDay}` : ""}`}
+              onClick={() => { setTrackPick(t.id); setMaterialPick(""); }}
+              className={`rounded-xl px-2 py-2 text-left ring-1 ${trackPick === t.id ? "bg-amber-600 text-[#2a1a05] ring-amber-200" : "bg-black/40 text-amber-50 ring-amber-100/20"}`}>
+              <span className="block text-[11px] font-extrabold leading-tight">{t.icon} {t.name}</span>
+              <span className="mt-0.5 block text-[10px] font-bold opacity-80">
+                {"●".repeat(active)}{"○".repeat(5 - active)} {pending ? `· xong ngày ${u.readyDay}` : u ? `· ${materialById(u.materialId).name}` : "· chưa làm"}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+      <div className="rounded-xl bg-black/35 p-2.5 text-xs ring-1 ring-amber-100/15">
+        <p><b>{track.icon} {track.name} — cấp {curLevel}/5.</b> {track.desc}</p>
+        <p className="mt-1 text-[var(--dim)]">Hiệu quả: {track.effectPerLevel}. Hình 3D: {track.visualPerLevel}.</p>
+        {state && (
+          <p className="mt-1 font-bold">
+            Vật liệu hiện tại: {materialById(state.materialId).icon} {materialById(state.materialId).name}
+            {" "}· tình trạng {upgradeConditionPct(state, game.day)}%
+            {upgradeConditionPct(state, game.day) < 40 && <span className="text-red-300"> — sắp hỏng, nên sửa/thay</span>}
+            {" "}· đã đầu tư {fmt(state.investedK)}
+            {game.day < state.readyDay && <span className="text-amber-300"> · đang thi công, xong ngày {state.readyDay}</span>}
+          </p>
+        )}
+      </div>
+      {curLevel < track.maxLevel ? (
+        <>
+          <h4 className="text-xs font-black uppercase tracking-wide text-amber-300">
+            Chọn vật liệu cho cấp {nextLevel} (xem trước rồi mới mua)
+          </h4>
+          <div className="grid grid-cols-2 gap-1.5 lg:grid-cols-4" role="group" aria-label="Chọn vật liệu nâng cấp">
+            {mats.map((m) => {
+              const mCost = upgradeCostK(track, nextLevel, m);
+              return (
+                <button key={m.id} type="button" aria-pressed={material.id === m.id}
+                  aria-label={`Vật liệu ${m.name}, giá ${fmt(mCost)}, bền ${m.durabilityDays} ngày, thẩm mỹ ${m.aesthetics} trên 100`}
+                  onClick={() => setMaterialPick(m.id)}
+                  className={`rounded-xl px-2.5 py-2 text-left ring-1 ${material.id === m.id ? "bg-amber-600 text-[#2a1a05] ring-amber-200" : "bg-black/40 text-amber-50 ring-amber-100/20"}`}>
+                  <span className="flex items-center gap-1.5 text-xs font-extrabold">
+                    <span className="h-3.5 w-3.5 rounded-full ring-1 ring-black/30" style={{ background: m.color }} aria-hidden="true" />
+                    {m.icon} {m.name} · {fmt(mCost)}
+                  </span>
+                  <span className="mt-0.5 block text-[10px] leading-snug opacity-85">
+                    Bền {m.durabilityDays} ngày · bảo trì {m.maintenancePctPerDay}%/ngày · thẩm mỹ {m.aesthetics}/100 · uy tín +{m.reputation}
+                  </span>
+                  <span className="block text-[10px] opacity-75">{m.segment}. {m.desc}</span>
+                </button>
+              );
+            })}
+          </div>
+          <div className="flex flex-wrap items-center gap-2 rounded-xl bg-black/45 p-2.5 text-xs ring-1 ring-amber-100/20">
+            <span className="font-extrabold">
+              Xem trước: {track.name} cấp {nextLevel} bằng {material.name} — {fmt(cost)}
+              {" "}· thi công {upgradeBuildDays(nextLevel)} ngày · cần Lv{req}
+              {" "}· bảo trì thêm ~{fmt(cost * material.maintenancePctPerDay / 100)}/ngày
+              {" "}· khấu hao ~{fmt(cost / material.durabilityDays)}/ngày
+            </span>
+            <button type="button" disabled={level < req || game.money < cost || busy === "upgrade"}
+              aria-label={level < req ? `Nâng cấp ${track.name} cấp ${nextLevel} cần Level ${req}` : game.money < cost ? `Chưa đủ tiền nâng cấp ${track.name}` : `Mua nâng cấp ${track.name} cấp ${nextLevel} bằng ${material.name}, ${fmt(cost)}`}
+              className="px-btn ml-auto bg-amber-600 px-3 py-2 text-xs text-[#2a1a05]"
+              onClick={() => onBuy(track.id, material.id)}>
+              {level < req ? `Cần Lv${req}` : game.money < cost ? `Thiếu ${fmt(cost - game.money)}` : `Thi công cấp ${nextLevel} · ${fmt(cost)}`}
+            </button>
+          </div>
+        </>
+      ) : (
+        <p className="rounded-xl bg-emerald-700/30 p-2.5 text-xs font-extrabold text-emerald-100">
+          {track.name} đã đạt cấp tối đa 5/5.
+        </p>
+      )}
+      {state && upgradeConditionPct(state, game.day) < 85 && (
+        <button type="button" disabled={busy === "repair"}
+          aria-label={`Sửa chữa ${track.name}, tình trạng ${upgradeConditionPct(state, game.day)} phần trăm, giá ${fmt(repairCostK(state, game.day))}`}
+          className="px-btn bg-sky-700 px-3 py-2 text-xs text-white" onClick={() => onRepair(track.id)}>
+          🔧 Sửa chữa {track.name} ({upgradeConditionPct(state, game.day)}%) · {fmt(repairCostK(state, game.day))}
+        </button>
+      )}
+    </div>
+  );
+}
+
+export function financeBaseInputs(game: GameState, level: number, tables: number) {
+  const ops = game.ownerOps!;
+  const scene = sceneStyleById(ops.sceneStyleId);
+  const tier = tierForLevel(level);
+  const plan = game.market && game.market.planDay === game.day ? game.market.menuPlan : {};
+  const planned = Object.entries(plan).filter(([, n]) => n > 0);
+  const dishPool = planned.length
+    ? planned.map(([id, n]) => ({ dish: DISHES.find((d) => d.id === id)!, weight: n })).filter((x) => x.dish)
+    : DISHES.filter((d) => d.reqLevel <= level).map((dish) => ({ dish, weight: 1 }));
+  const totalWeight = dishPool.reduce((s, x) => s + x.weight, 0) || 1;
+  const avgPriceK = dishPool.reduce((s, x) => {
+    const discount = ops.discounts[x.dish.id]?.day === game.day ? ops.discounts[x.dish.id]!.pct : 0;
+    return s + x.weight * x.dish.price * tier.priceMul * scene.spendMul * (1 - discount / 100);
+  }, 0) / totalWeight;
+  const avgIngredientCostK = dishPool.reduce((s, x) => {
+    const cost = recipeForDish(x.dish.id).reduce((sum, line) =>
+      sum + line.qty * (ingredientById(line.ingredientId)?.basePriceK ?? 5), 0);
+    return s + x.weight * cost;
+  }, 0) / totalWeight;
+  const facadeLv = activeUpgradeLevel(ops, "facade", game.day);
+  const spaceLv = activeUpgradeLevel(ops, "space", game.day);
+  const marketingBoost = Math.min(35, ops.marketingKPerDay / 40);
+  const expectedCustomers = Math.max(2, Math.round(
+    tables * 2.1 * (scene.footfallPct / 100)
+    * (0.72 + game.reputation / 180)
+    * (1 + facadeLv * 0.03 + spaceLv * 0.04 + marketingBoost / 100),
+  ));
+  const staffCount = tier.staff + activeUpgradeLevel(ops, "staff", game.day);
+  const laborK = Math.round((60 + staffCount * 115) * Math.sqrt(tier.priceMul));
+  const utilitiesK = Math.round((28 + tables * 5
+    + activeUpgradeLevel(ops, "kitchen", game.day) * 7
+    + activeUpgradeLevel(ops, "cold", game.day) * 8
+    + activeUpgradeLevel(ops, "sound", game.day) * 4) * (scene.rentKPerDay / 160));
+  const daily = upgradeDailyCosts(ops, game.day);
+  const input = complianceInputsOf(game, tables);
+  return {
+    scene, tier, avgPriceK, avgIngredientCostK, expectedCustomers, staffCount,
+    plannedPortions: planned.reduce((s, [, n]) => s + n, 0),
+    fixed: {
+      rentK: scene.rentKPerDay,
+      laborK,
+      utilitiesK,
+      maintenanceK: daily.maintenanceK,
+      depreciationK: daily.depreciationK,
+      marketingK: ops.marketingKPerDay,
+      expectedFinesK: expectedFineKPerDay(ops, input),
+    },
+  };
+}
+
+function FinanceTab({ game, level, tables, ops, mutate }: {
+  game: GameState; level: number; tables: number; ops: OwnerOpsState;
+  mutate: (fn: (g: GameState, msgs: string[]) => void) => void;
+}) {
+  const base = useMemo(() => financeBaseInputs(game, level, tables), [game, level, tables]);
+  const [pricePct, setPricePct] = useState(100);
+  const [customers, setCustomers] = useState<number | null>(null);
+  const [ingredientPct, setIngredientPct] = useState(100);
+  const [rentPct, setRentPct] = useState(100);
+  const [capexK, setCapexK] = useState(0);
+  const customersNow = customers ?? base.expectedCustomers;
+  const model = computeFinanceModel({
+    avgPriceK: base.avgPriceK * pricePct / 100,
+    avgIngredientCostK: base.avgIngredientCostK * ingredientPct / 100,
+    customersPerDay: customersNow,
+    dishesPerCustomer: 1.6,
+    fixed: {
+      ...base.fixed,
+      rentK: Math.round(base.fixed.rentK * rentPct / 100),
+      depreciationK: base.fixed.depreciationK + Math.round(capexK / 180),
+      maintenanceK: base.fixed.maintenanceK + Math.round(capexK * 0.0005),
+    },
+    feesTaxPct: 4,
+    consumablesPct: 3,
+  });
+  const last = ops.ledger[ops.ledger.length - 1];
+  const week = summarizeLedger(ops.ledger, 7);
+  const month = summarizeLedger(ops.ledger, 30);
+  const bill = rentBillK(ops, game.day);
+  const maxAbsNet = Math.max(100, ...ops.ledger.slice(-14).map((r) => Math.abs(r.netK)));
+  const slider = (
+    label: string, value: number, min: number, max: number, step: number,
+    onChange: (v: number) => void, suffix: string,
+  ) => (
+    <label className="block text-[11px] font-bold">
+      {label}: <span className="text-amber-300">{value.toLocaleString("vi-VN")}{suffix}</span>
+      <input type="range" min={min} max={max} step={step} value={value} aria-label={label}
+        onChange={(e) => onChange(Number(e.target.value))} className="mt-0.5 w-full accent-amber-500" />
+    </label>
+  );
+  return (
+    <div className="mt-2 space-y-2">
+      {(model.forecastNetK < 0 || week.lossStreak >= 2) && (
+        <p className="flex items-start gap-1.5 rounded-xl border border-red-300/40 bg-red-950/55 p-2.5 text-xs font-bold text-red-100">
+          <AlertTriangle size={15} className="mt-0.5 shrink-0" />
+          {week.lossStreak >= 2
+            ? `Quán lỗ ${week.lossStreak} ngày liên tiếp. Kiểm tra giá bán, lượng khách, chi nguyên liệu và tiền thuê bên dưới.`
+            : `Dự báo hôm nay dưới hoà vốn ${fmt(Math.abs(model.forecastNetK))}. Cần thêm khách, tăng giá trị món hoặc giảm chi phí cố định.`}
+        </p>
+      )}
+      <div className="grid grid-cols-2 gap-1.5 text-xs sm:grid-cols-4">
+        {[
+          ["Giá bán TB/món", fmt(base.avgPriceK)],
+          ["Vốn nguyên liệu TB", fmt(base.avgIngredientCostK)],
+          ["Đóng góp/món", fmt(model.contributionPerDishK)],
+          ["Biên đóng góp", `${model.contributionMarginPct}%`],
+          ["Hoà vốn", model.viable ? `${model.breakevenDishes} món/ngày` : "Không hoà vốn"],
+          ["Khách cần/ngày", model.viable ? `${model.breakevenCustomers} khách` : "—"],
+          ["Doanh thu hoà vốn", model.viable ? fmt(model.breakevenRevenueK) : "—"],
+          ["Dự báo lãi/ngày", fmtSigned(model.forecastNetK)],
+        ].map(([label, value]) => (
+          <div key={label} className="rounded-xl bg-black/40 px-2.5 py-2 ring-1 ring-amber-100/15">
+            <span className="block text-[10px] font-bold uppercase tracking-wide text-[var(--dim)]">{label}</span>
+            <span className="block text-sm font-black text-amber-100">{value}</span>
+          </div>
+        ))}
+      </div>
+      <div aria-label="Tiến độ dự báo so với hoà vốn">
+        <div className="flex justify-between text-[11px] font-bold">
+          <span>Dự báo {model.forecastDishes} món · {customersNow} khách · doanh thu {fmt(model.forecastRevenueK)}</span>
+          <span>{model.viable ? `${Math.min(999, Math.round(model.forecastDishes / model.breakevenDishes * 100))}% hoà vốn` : ""}</span>
+        </div>
+        <div className="mt-1 h-3 overflow-hidden rounded-full bg-black/55 ring-1 ring-amber-100/20">
+          <div className={`h-full rounded-full ${model.forecastNetK >= 0 ? "bg-emerald-500" : "bg-red-500"}`}
+            style={{ width: `${model.viable ? Math.min(100, model.forecastDishes / model.breakevenDishes * 100) : 0}%` }} />
+        </div>
+        <p className="mt-1 text-[11px] text-[var(--dim)]">
+          Công thức: đóng góp/món = giá bán − nguyên liệu − phí/thuế mô phỏng 4% − vật tư 3%.
+          Món hoà vốn = chi phí cố định {fmt(model.fixedTotalK)}/ngày ÷ đóng góp/món.
+          Giá/vốn lấy từ menu hôm nay{base.plannedPortions ? ` (${base.plannedPortions} phần)` : " (chưa lên menu: dùng món đã mở)"},
+          cảnh {base.scene.name}, {tables} bàn, {base.staffCount} nhân viên + chủ quán.
+        </p>
+      </div>
+
+      <div className="grid gap-2 rounded-xl bg-black/35 p-2.5 ring-1 ring-amber-100/15 sm:grid-cols-2">
+        <h4 className="text-xs font-black uppercase tracking-wide text-amber-300 sm:col-span-2">
+          Kịch bản dự báo (kéo để thử)
+        </h4>
+        {slider("Giá bán so với hiện tại", pricePct, 70, 150, 5, setPricePct, "%")}
+        {slider("Khách mỗi ngày", customersNow, 2, Math.max(20, base.expectedCustomers * 3), 1, setCustomers, " khách")}
+        {slider("Chi phí nguyên liệu", ingredientPct, 60, 180, 5, setIngredientPct, "%")}
+        {slider("Tiền thuê mặt bằng", rentPct, 50, 200, 5, setRentPct, "%")}
+        {slider("Đầu tư nâng cấp thêm (khấu hao 180 ngày)", capexK, 0, 30000, 500, setCapexK, "k")}
+        <label className="block text-[11px] font-bold">
+          Ngân sách marketing/ngày: <span className="text-amber-300">{fmt(ops.marketingKPerDay)}</span>
+          <input type="range" min={0} max={1000} step={25} value={ops.marketingKPerDay}
+            aria-label="Ngân sách marketing mỗi ngày"
+            onChange={(e) => mutate((g) => { if (g.ownerOps) g.ownerOps.marketingKPerDay = Number(e.target.value); })}
+            className="mt-0.5 w-full accent-amber-500" />
+          <span className="font-semibold text-[var(--dim)]">Tăng khách kỳ vọng, trừ thẳng vào chi phí cố định cuối ngày.</span>
+        </label>
+      </div>
+
+      <div className="overflow-x-auto rounded-xl bg-black/35 ring-1 ring-amber-100/15">
+        <table className="w-full min-w-[430px] text-center text-[11px]" aria-label="Bảng nhạy cảm lãi theo giá bán và lượng khách">
+          <caption className="px-2 py-1.5 text-left text-xs font-black text-amber-300">
+            Nhạy cảm: lãi/ngày theo giá bán (hàng) × khách (cột)
+          </caption>
+          <thead>
+            <tr className="text-[var(--dim)]">
+              <th className="px-2 py-1">Giá \ Khách</th>
+              {[-30, -15, 0, 15, 30].map((d) => <th key={d} className="px-2 py-1">{d > 0 ? "+" : ""}{d}%</th>)}
+            </tr>
+          </thead>
+          <tbody>
+            {[-20, -10, 0, 10, 20].map((dp) => (
+              <tr key={dp} className="border-t border-amber-100/10">
+                <th className="px-2 py-1">{dp > 0 ? "+" : ""}{dp}%</th>
+                {[-30, -15, 0, 15, 30].map((dc) => {
+                  const m = computeFinanceModel({
+                    avgPriceK: base.avgPriceK * (100 + dp) / 100,
+                    avgIngredientCostK: base.avgIngredientCostK,
+                    customersPerDay: Math.max(1, Math.round(base.expectedCustomers * (100 + dc) / 100)),
+                    dishesPerCustomer: 1.6, fixed: base.fixed, feesTaxPct: 4, consumablesPct: 3,
+                  });
+                  return (
+                    <td key={dc} className={`px-2 py-1 font-bold ${m.forecastNetK >= 0 ? "text-emerald-300" : "text-red-300"}`}>
+                      {fmtSigned(m.forecastNetK)}
+                    </td>
+                  );
+                })}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      <div className="grid gap-1.5 text-xs sm:grid-cols-3">
+        {[
+          [`7 ngày qua (${week.count} ngày có sổ)`, week],
+          [`30 ngày qua (${month.count} ngày có sổ)`, month],
+        ].map(([label, s]) => {
+          const sum = s as typeof week;
+          return (
+            <div key={label as string} className="rounded-xl bg-black/40 p-2.5 ring-1 ring-amber-100/15">
+              <span className="block font-black">{label as string}</span>
+              <span className="block text-[var(--dim)]">
+                Doanh thu {fmt(sum.revenueK)} · lãi ròng <b className={sum.netK >= 0 ? "text-emerald-300" : "text-red-300"}>{fmtSigned(sum.netK)}</b>
+                {" "}· biên {sum.marginPct}% · dòng tiền {fmtSigned(sum.cashFlowK)} · TB {fmtSigned(sum.avgNetK)}/ngày
+              </span>
+            </div>
+          );
+        })}
+        <div className="rounded-xl bg-black/40 p-2.5 ring-1 ring-amber-100/15">
+          <span className="flex items-center gap-1 font-black"><CalendarClock size={14} /> Lịch tiền nhà</span>
+          <span className="block text-[var(--dim)]">
+            Kỳ tới ngày {ops.rent.nextDueDay} ({ops.rent.nextDueDay - game.day >= 0 ? `còn ${ops.rent.nextDueDay - game.day} ngày` : `quá hạn ${game.day - ops.rent.nextDueDay} ngày`})
+            {" "}· hoá đơn dự kiến {fmt(bill.totalK)} · cọc {fmt(ops.rent.depositK)}
+            {ops.rent.installments.length > 0 && ` · còn ${ops.rent.installments.length} đợt trả góp`}
+          </span>
+        </div>
+      </div>
+
+      {last ? (
+        <div className="rounded-xl bg-black/35 p-2.5 text-xs ring-1 ring-amber-100/15">
+          <h4 className="font-black text-amber-300">Sổ lãi lỗ ngày {last.day} (số thật của ca tối)</h4>
+          <dl className="mt-1.5 grid grid-cols-2 gap-x-3 gap-y-1 sm:grid-cols-3">
+            {[
+              ["Doanh thu món", last.revenueDishK], ["Doanh thu đồ uống", last.revenueDrinkK],
+              ["Tiền boa", last.tipsK], ["VIP/karaoke", last.vipKaraokeK], ["Chi nhánh", last.branchK],
+              ["Giá vốn nguyên liệu (COGS)", -last.cogsK], ["Mua gấp", -last.emergencyK],
+              ["Hao hụt hết hạn", -last.wasteK], ["Nhân công", -last.laborK],
+              ["Thuê mặt bằng (trích trước)", -last.rentAccruedK], ["Điện nước", -last.utilitiesK],
+              ["Bảo trì", -last.maintenanceK], ["Khấu hao", -last.depreciationK],
+              ["Marketing", -last.marketingK], ["Phí/thuế mô phỏng", -last.feesTaxK],
+              ["Phạt tuân thủ", -last.finesK],
+            ].map(([label, value]) => (
+              <div key={label as string} className="flex justify-between gap-2">
+                <dt className="text-[var(--dim)]">{label as string}</dt>
+                <dd className="font-bold">{fmtSigned(value as number)}</dd>
+              </div>
+            ))}
+            <div className="flex justify-between gap-2 border-t border-amber-100/20 pt-1">
+              <dt className="font-black">Lãi ròng</dt>
+              <dd className={`font-black ${last.netK >= 0 ? "text-emerald-300" : "text-red-300"}`}>{fmtSigned(last.netK)}</dd>
+            </div>
+            <div className="flex justify-between gap-2 border-t border-amber-100/20 pt-1">
+              <dt className="font-black">Dòng tiền</dt>
+              <dd className="font-black">{fmtSigned(last.cashFlowK)}</dd>
+            </div>
+            <div className="flex justify-between gap-2 border-t border-amber-100/20 pt-1">
+              <dt className="text-[var(--dim)]">Phục vụ / bỏ về</dt>
+              <dd className="font-bold">{last.served} / {last.lost}</dd>
+            </div>
+          </dl>
+          <p className="mt-1 text-[11px] text-[var(--dim)]">
+            Dòng tiền = lãi ròng + khấu hao − đầu tư trong ngày − tiền nhà đã trả + thuê trích trước.
+            Tiền chợ đã trả lúc mua nên không trừ hai lần; COGS là giá vốn của món đã bán.
+          </p>
+          <div className="mt-2 flex h-16 items-end gap-1" role="img"
+            aria-label={`Biểu đồ lãi ròng ${Math.min(14, ops.ledger.length)} ngày gần nhất`}>
+            {ops.ledger.slice(-14).map((r) => (
+              <span key={r.day} title={`Ngày ${r.day}: ${fmtSigned(r.netK)}`}
+                className={`min-w-2 flex-1 rounded-t ${r.netK >= 0 ? "bg-emerald-500/80" : "bg-red-500/80"}`}
+                style={{ height: `${Math.max(8, Math.abs(r.netK) / maxAbsNet * 100)}%` }} />
+            ))}
+          </div>
+        </div>
+      ) : (
+        <p className="rounded-xl bg-black/35 p-2.5 text-xs text-[var(--dim)] ring-1 ring-amber-100/15">
+          Chưa có sổ ngày nào — mở quán buổi tối một ca, hệ thống sẽ ghi doanh thu theo món/đồ uống,
+          giá vốn theo lô nguyên liệu, hao hụt, nhân công, thuê, điện nước, bảo trì/khấu hao và lãi ròng thật của ca đó.
+        </p>
+      )}
+      <p className="text-[11px] text-[var(--dim)]">
+        Chi phí cố định dự báo: thuê {fmt(base.fixed.rentK)} · nhân công {fmt(base.fixed.laborK)} ·
+        điện nước {fmt(base.fixed.utilitiesK)} · bảo trì {fmt(base.fixed.maintenanceK)} ·
+        khấu hao {fmt(base.fixed.depreciationK)} · marketing {fmt(base.fixed.marketingK)} ·
+        phạt kỳ vọng {fmt(base.fixed.expectedFinesK)}/ngày (từ rủi ro tuân thủ).
+      </p>
+    </div>
+  );
+}
+
+function ComplianceTab({ game, tables, ops, input, mutate, busy, onMeetNpc, setTab, onBuyPermit, errandReady, onStartErrand }: {
+  game: GameState; tables: number; ops: OwnerOpsState;
+  input: ComplianceInputs;
+  mutate: (fn: (g: GameState, msgs: string[]) => void) => void;
+  busy: string; onMeetNpc: () => void; setTab: (t: OwnerOpsTab) => void;
+  onBuyPermit: (permitId: string) => void;
+  errandReady: (kind: string) => boolean;
+  onStartErrand: (kind: string, label: string) => void;
+}) {
+  const risks = complianceRisks(ops, input);
+  const score = complianceScore(ops, input);
+  const noise = noiseDbEstimate(ops, input);
+  const bill = rentBillK(ops, game.day);
+  const event = ops.pendingEvent;
+  const totalViolations = Object.values(ops.compliance.violations).reduce((s, n) => s + (n ?? 0), 0);
+  const licenseRisk = Math.min(95, totalViolations * 9 + Math.max(0, 60 - score));
+
+  const resolve = (
+    outcome: string, amountK: number,
+    apply: (g: GameState, msgs: string[]) => void,
+    violation = false,
+  ) => {
+    // Khắc phục tại chỗ làm ngay; giấy tờ/thương lượng/phạt phải đi gặp NPC.
+    const onSite = outcome.startsWith("Đã khắc phục ngay");
+    const kind = event?.kind === "landlord" ? "landlord"
+      : event?.kind === "noise" ? "neighbor" : "authority";
+    if (!onSite && !errandReady(kind)) {
+      onStartErrand(kind, event ? `Gặp ${event.speaker} xử lý: ${event.title}` : "Đi gặp NPC xử lý việc");
+      return;
+    }
+    mutate((g, msgs) => {
+      const o = g.ownerOps!;
+      const ev = o.pendingEvent;
+      if (!ev) return;
+      apply(g, msgs);
+      if (violation) o.compliance.violations[ev.kind] = (o.compliance.violations[ev.kind] ?? 0) + 1;
+      o.compliance.history = [
+        { day: g.day, kind: ev.kind, label: ev.title, outcome, amountK },
+        ...o.compliance.history,
+      ].slice(0, 40);
+      o.compliance.lastEventDay = g.day;
+      o.pendingEvent = null;
+      msgs.push(outcome);
+    });
+  };
+
+  const payRent = (amount: number, label: string) => {
+    if (game.money < amount) {
+      mutate((_g, msgs) => msgs.push(`Tiền quán còn ${fmt(game.money)}, chưa đủ ${fmt(amount)} để ${label}. Thử xin trả góp/gia hạn.`));
+      return;
+    }
+    resolve(`${label}: đã trả ${fmt(amount)}. Chủ nhà yên tâm, quan hệ tốt hơn.`, amount, (g) => {
+      const o = g.ownerOps!;
+      g.money -= amount;
+      o.rent.lastPaidDay = g.day;
+      o.rent.nextDueDay = Math.max(o.rent.nextDueDay, g.day) + 7;
+      o.rent.promiseDay = null;
+      o.rent.relationship = Math.min(100, o.rent.relationship + 6);
+      o.capexLog = [...o.capexLog, { day: g.day, amountK: amount, label: `Trả tiền nhà ${fmt(amount)}` }].slice(-60);
+    });
+  };
+
+  return (
+    <div className="mt-2 space-y-2">
+      <div className="grid grid-cols-2 gap-1.5 text-xs sm:grid-cols-4">
+        <div className="rounded-xl bg-black/40 px-2.5 py-2 ring-1 ring-amber-100/15">
+          <span className="block text-[10px] font-bold uppercase text-[var(--dim)]">Điểm tuân thủ</span>
+          <span className={`block text-lg font-black ${score >= 75 ? "text-emerald-300" : score >= 55 ? "text-amber-300" : "text-red-300"}`}>{score}/100</span>
+        </div>
+        <div className="rounded-xl bg-black/40 px-2.5 py-2 ring-1 ring-amber-100/15">
+          <span className="block text-[10px] font-bold uppercase text-[var(--dim)]">Tiếng ồn ước tính</span>
+          <span className="block text-lg font-black">{noise} dB</span>
+          <span className="text-[10px] text-[var(--dim)]">giới hạn tự đặt {ops.compliance.noiseLimitDb} dB</span>
+        </div>
+        <div className="rounded-xl bg-black/40 px-2.5 py-2 ring-1 ring-amber-100/15">
+          <span className="block text-[10px] font-bold uppercase text-[var(--dim)]">Tiền nhà kỳ tới</span>
+          <span className="block text-sm font-black">Ngày {ops.rent.nextDueDay} · {fmt(bill.totalK)}</span>
+          <span className="text-[10px] text-[var(--dim)]">
+            {bill.overdueDays > 0 ? `quá hạn ${bill.overdueDays} ngày, phí chậm ${fmt(bill.lateFeeK)}` : `còn ${ops.rent.nextDueDay - game.day} ngày`} · quan hệ {ops.rent.relationship}/100
+          </span>
+        </div>
+        <div className="rounded-xl bg-black/40 px-2.5 py-2 ring-1 ring-amber-100/15">
+          <span className="block text-[10px] font-bold uppercase text-[var(--dim)]">Rủi ro giấy phép</span>
+          <span className={`block text-lg font-black ${licenseRisk >= 50 ? "text-red-300" : "text-amber-200"}`}>{licenseRisk}%</span>
+          <span className="text-[10px] text-[var(--dim)]">{totalViolations} lần vi phạm đã ghi</span>
+        </div>
+      </div>
+
+      {event ? (
+        <div className="rounded-xl border border-amber-300/40 bg-amber-950/45 p-3 text-xs" role="alertdialog" aria-label={event.title}>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-base font-black">{KIND_META[event.kind].icon} {event.title}</span>
+            <span className={`rounded-full px-2 py-0.5 font-black ${event.severity >= 3 ? "bg-red-600 text-white" : "bg-amber-600 text-[#2a1a05]"}`}>
+              {event.severity === 1 ? "Nhắc nhở" : event.severity === 2 ? "Cảnh cáo + phạt" : "Nghiêm trọng"}
+            </span>
+            <button type="button" className="px-btn ml-auto bg-sky-700 px-2.5 py-1.5 text-[11px] text-white"
+              aria-label={`Gặp ${event.speaker} trong cảnh 3D`} onClick={onMeetNpc}>
+              👀 Gặp NPC trong 3D
+            </button>
+          </div>
+          <p className="mt-1.5"><b>{event.speaker}:</b> “{event.dialogue}”</p>
+          {!errandReady(event.kind === "landlord" ? "landlord" : event.kind === "noise" ? "neighbor" : "authority") && (
+            <div className="mt-2 flex flex-wrap items-center gap-2 rounded-lg bg-black/45 px-2.5 py-2">
+              <span className="font-bold text-amber-200">
+                🧭 Việc này phải rời quán đi gặp {event.speaker} trao đổi trực tiếp mới xử lý giấy tờ/thương lượng được. Khắc phục tại chỗ vẫn làm ngay.
+              </span>
+              <button type="button" className="px-btn bg-amber-500 px-3 py-1.5 text-[11px] text-[#2a1a05]"
+                aria-label={`Đi gặp ${event.speaker} để xử lý sự kiện`}
+                onClick={() => onStartErrand(
+                  event.kind === "landlord" ? "landlord" : event.kind === "noise" ? "neighbor" : "authority",
+                  `Gặp ${event.speaker} xử lý: ${event.title}`)}>
+                Đi gặp NPC theo ★
+              </button>
+            </div>
+          )}
+          <ul className="mt-2 space-y-1">
+            {event.checklist.map((row) => (
+              <li key={row.label} className="flex flex-wrap justify-between gap-2 rounded-lg bg-black/40 px-2.5 py-1.5">
+                <span>{row.ok ? "✅" : "❌"} {row.label}</span>
+                <span className="font-bold text-[var(--dim)]">{row.detail}</span>
+              </li>
+            ))}
+          </ul>
+          {event.kind === "landlord" ? (
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              <button type="button" className="px-btn bg-emerald-600 px-3 py-2 text-xs text-emerald-950"
+                aria-label={`Trả tiền nhà ngay ${fmt(event.amountK)}`} onClick={() => payRent(event.amountK, "Trả tiền nhà")}>
+                💸 Trả ngay {fmt(event.amountK)}
+              </button>
+              <button type="button" className="px-btn bg-black/50 px-3 py-2 text-xs text-amber-50 ring-1 ring-amber-100/25"
+                aria-label="Xin chủ nhà trả góp 3 đợt"
+                onClick={() => resolve("Chủ nhà đồng ý trả góp 3 đợt trong 6 ngày. Nhớ trả đúng hẹn để giữ quan hệ.", 0, (g) => {
+                  const o = g.ownerOps!;
+                  const each = Math.ceil(event.amountK / 3);
+                  o.rent.installments = [2, 4, 6].map((d) => ({ dueDay: g.day + d, amountK: each }));
+                  o.rent.nextDueDay = g.day + 7;
+                  o.rent.relationship = Math.max(0, o.rent.relationship - 4);
+                })}>
+                Xin trả góp 3 đợt
+              </button>
+              <button type="button" className="px-btn bg-black/50 px-3 py-2 text-xs text-amber-50 ring-1 ring-amber-100/25"
+                aria-label="Hẹn chủ nhà 3 ngày nữa trả"
+                onClick={() => resolve("Đã hẹn rõ ngày trả sau 3 ngày. Quá hẹn nữa sẽ tăng phí chậm và rủi ro bị lấy lại mặt bằng.", 0, (g) => {
+                  const o = g.ownerOps!;
+                  o.rent.promiseDay = g.day + 3;
+                  o.rent.nextDueDay = g.day + 3;
+                  o.rent.relationship = Math.max(0, o.rent.relationship - 6);
+                })}>
+                Hẹn 3 ngày nữa
+              </button>
+              <button type="button" className="px-btn bg-black/50 px-3 py-2 text-xs text-amber-50 ring-1 ring-amber-100/25"
+                aria-label="Đối chiếu lại điện nước và phí chậm với chủ nhà"
+                onClick={() => {
+                  const success = ops.rent.relationship >= 55;
+                  const reduced = success ? Math.max(0, event.amountK - Math.round(bill.utilitiesK * 0.5) - bill.lateFeeK) : event.amountK;
+                  if (game.money < reduced) {
+                    mutate((_g, msgs) => msgs.push(`Đối chiếu xong còn ${fmt(reduced)} nhưng tiền quán chưa đủ. Xin trả góp nhé.`));
+                    return;
+                  }
+                  resolve(success
+                    ? `Đối chiếu hoá đơn: chủ nhà giảm một phần điện nước và bỏ phí chậm, còn ${fmt(reduced)} đã thanh toán.`
+                    : `Đối chiếu xong hoá đơn vẫn đúng ${fmt(reduced)}, đã thanh toán.`, reduced, (g) => {
+                    const o = g.ownerOps!;
+                    g.money -= reduced;
+                    o.rent.lastPaidDay = g.day;
+                    o.rent.nextDueDay = Math.max(o.rent.nextDueDay, g.day) + 7;
+                    o.rent.relationship = Math.min(100, o.rent.relationship + (success ? 2 : -2));
+                  });
+                }}>
+                Đối chiếu hoá đơn
+              </button>
+              <button type="button" className="px-btn bg-black/50 px-3 py-2 text-xs text-amber-50 ring-1 ring-amber-100/25"
+                aria-label="Xem cảnh quán khác rẻ hơn để chuyển mặt bằng"
+                onClick={() => setTab("scene")}>
+                Chuyển mặt bằng rẻ hơn
+              </button>
+            </div>
+          ) : (
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              <button type="button" className="px-btn bg-emerald-600 px-3 py-2 text-xs text-emerald-950"
+                aria-label="Khắc phục ngay theo yêu cầu kiểm tra"
+                onClick={() => resolve("Đã khắc phục ngay: thu bàn vào ranh giới, giảm âm lượng, dọn vệ sinh và bỏ hàng quá hạn. Được ghi nhận hợp tác tốt.", 0, (g) => {
+                  const o = g.ownerOps!;
+                  if (event.kind === "sidewalk" || event.kind === "parking" || event.kind === "signage") {
+                    o.compliance.layoutMode = "inside";
+                    o.compliance.boundaryOn = true;
+                  }
+                  if (event.kind === "noise") {
+                    o.compliance.noiseLimitDb = Math.min(o.compliance.noiseLimitDb, 65);
+                    o.compliance.closingHour = Math.min(o.compliance.closingHour, 22);
+                    if (g.ownerKaraoke) {
+                      g.ownerKaraoke.volumeLimit = Math.min(g.ownerKaraoke.volumeLimit, 60);
+                      g.ownerKaraoke.curfewHour = Math.min(g.ownerKaraoke.curfewHour, 22);
+                    }
+                  }
+                  if (event.kind === "expiry" || event.kind === "hygiene") {
+                    if (g.market) {
+                      const removed = g.market.inventory.filter((l) => l.expiresDay < g.day);
+                      g.ingredients = Math.max(0, g.ingredients - removed.reduce((s, l) => s + l.qty, 0));
+                      g.market.inventory = g.market.inventory.filter((l) => l.expiresDay >= g.day);
+                      for (const d of dishExpiryList(g).filter((x) => x.status === "expired")) {
+                        delete g.market.menuPlan[d.dishId];
+                      }
+                    }
+                  }
+                  g.reputation = Math.min(100, g.reputation + 2);
+                })}>
+                ✅ Khắc phục ngay
+              </button>
+              <button type="button" className="px-btn bg-black/50 px-3 py-2 text-xs text-amber-50 ring-1 ring-amber-100/25"
+                aria-label="Xin thêm 2 ngày để khắc phục"
+                onClick={() => resolve("Được gia hạn 2 ngày để khắc phục. Chưa khắc phục sẽ bị nhắc lại nặng hơn.", 0, (g) => {
+                  g.ownerOps!.compliance.lastEventDay = g.day;
+                }, true)}>
+                Xin thêm 2 ngày
+              </button>
+              <button type="button" className="px-btn bg-black/50 px-3 py-2 text-xs text-amber-50 ring-1 ring-amber-100/25"
+                aria-label="Mở nâng cấp để sửa triệt để"
+                onClick={() => setTab("upgrade")}>
+                Nâng cấp/sửa triệt để
+              </button>
+              <button type="button" className="px-btn bg-red-700 px-3 py-2 text-xs text-white"
+                aria-label={`Nộp phạt mô phỏng ${fmt(event.amountK)}`}
+                onClick={() => {
+                  if (game.money < event.amountK) {
+                    mutate((_g, msgs) => msgs.push(`Chưa đủ ${fmt(event.amountK)} nộp phạt. Khắc phục ngay vẫn là cách rẻ nhất.`));
+                    return;
+                  }
+                  resolve(`Đã nộp phạt mô phỏng ${fmt(event.amountK)} và ghi vào sổ lãi lỗ. Lần sau mức phạt sẽ cao hơn.`, event.amountK, (g) => {
+                    g.money -= event.amountK;
+                    g.reputation = Math.max(0, g.reputation - 3);
+                    g.ownerOps!.capexLog = [...g.ownerOps!.capexLog,
+                      { day: g.day, amountK: event.amountK, label: `Phạt tuân thủ ${event.title}` }].slice(-60);
+                    if (event.severity >= 3) g.ownerOps!.compliance.closedUntilDay = g.day + 1;
+                  }, true);
+                }}>
+                Nộp phạt {fmt(event.amountK)}
+              </button>
+              <button type="button" className="px-btn bg-black/50 px-3 py-2 text-xs text-amber-50 ring-1 ring-amber-100/25"
+                aria-label="Khiếu nại kèm bằng chứng tuân thủ"
+                onClick={() => {
+                  const okCount = event.checklist.filter((r) => r.ok).length;
+                  const success = okCount >= Math.ceil(event.checklist.length / 2) && score >= 55;
+                  resolve(success
+                    ? "Khiếu nại được chấp nhận nhờ bằng chứng tuân thủ: chỉ nhắc nhở, không phạt."
+                    : `Khiếu nại chưa đủ căn cứ: vẫn phải khắc phục và nộp ${fmt(event.amountK)}.`, success ? 0 : event.amountK, (g) => {
+                    if (!success) {
+                      g.money -= event.amountK;
+                      g.reputation = Math.max(0, g.reputation - 2);
+                      g.ownerOps!.capexLog = [...g.ownerOps!.capexLog,
+                        { day: g.day, amountK: event.amountK, label: `Phạt tuân thủ ${event.title}` }].slice(-60);
+                    } else {
+                      g.reputation = Math.min(100, g.reputation + 1);
+                    }
+                  }, !success);
+                }}>
+                Khiếu nại có bằng chứng
+              </button>
+            </div>
+          )}
+          <p className="mt-1.5 text-[11px] text-[var(--dim)]">
+            Không có lựa chọn hối lộ. Cách bền nhất là khắc phục thật: bố cục trong ranh giới,
+            âm lượng/giờ đóng cửa hợp lý, vệ sinh/PCCC và bỏ hàng quá hạn.
+          </p>
+        </div>
+      ) : (
+        <div className="flex flex-wrap items-center gap-2 rounded-xl bg-black/35 p-2.5 text-xs ring-1 ring-amber-100/15">
+          <span className="font-bold">Chưa có đoàn kiểm tra/chủ nhà tới. Rủi ro cao nhất hiện tại: {risks[0]?.label} ({risks[0]?.riskPct}%).</span>
+          <button type="button" className="px-btn ml-auto bg-sky-700 px-3 py-2 text-xs text-white"
+            aria-label="Xin kiểm tra thử để biết điểm yếu tuân thủ"
+            onClick={() => mutate((g, msgs) => {
+              const kind = risks[0]?.kind ?? "sidewalk";
+              g.ownerOps!.pendingEvent = buildComplianceEvent(g, tables, kind);
+              msgs.push("Đã mời kiểm tra thử — NPC sẽ tới quán, xử lý theo danh sách kiểm tra nhé.");
+            })}>
+            <ClipboardCheck size={14} className="mr-1 inline" /> Xin kiểm tra thử
+          </button>
+          <button type="button" className="px-btn bg-black/50 px-3 py-2 text-xs text-amber-50 ring-1 ring-amber-100/25"
+            aria-label="Trả tiền nhà sớm cho kỳ tới"
+            onClick={() => {
+              if (game.money < bill.totalK) {
+                mutate((_g, msgs) => msgs.push(`Tiền quán chưa đủ ${fmt(bill.totalK)} để trả sớm tiền nhà.`));
+                return;
+              }
+              mutate((g, msgs) => {
+                const o = g.ownerOps!;
+                g.money -= bill.totalK;
+                o.rent.lastPaidDay = g.day;
+                o.rent.nextDueDay += 7;
+                o.rent.relationship = Math.min(100, o.rent.relationship + 5);
+                msgs.push(`Đã trả sớm tiền nhà ${fmt(bill.totalK)}. Kỳ tới ngày ${o.rent.nextDueDay}.`);
+              });
+            }}>
+            <Landmark size={14} className="mr-1 inline" /> Trả tiền nhà sớm {fmt(bill.totalK)}
+          </button>
+        </div>
+      )}
+
+      <div className="grid gap-2 lg:grid-cols-2">
+        <div className="rounded-xl bg-black/35 p-2.5 text-xs ring-1 ring-amber-100/15">
+          <h4 className="font-black text-amber-300">Phòng ngừa: bố cục & âm thanh</h4>
+          <div className="mt-1.5 flex flex-wrap gap-1.5" role="group" aria-label="Bố cục bàn so với vỉa hè">
+            {([["inside", "Thu vào trong"], ["mixed", "Một phần vỉa hè"], ["sidewalk", "Tràn vỉa hè"]] as const).map(([mode, label]) => (
+              <button key={mode} type="button" aria-pressed={ops.compliance.layoutMode === mode}
+                aria-label={`Bố cục bàn: ${label}`}
+                onClick={() => mutate((g, msgs) => {
+                  g.ownerOps!.compliance.layoutMode = mode;
+                  msgs.push(mode === "inside"
+                    ? "Đã thu bàn vào trong ranh giới — ít khách vãng lai hơn chút nhưng an toàn trật tự."
+                    : mode === "sidewalk" ? "Bàn tràn vỉa hè: đông hơn nhưng rủi ro bị nhắc rất cao."
+                    : "Bố cục một phần vỉa hè trong vạch cho phép.");
+                })}
+                className={`rounded-full px-2.5 py-1.5 font-extrabold ${ops.compliance.layoutMode === mode ? "bg-amber-600 text-[#2a1a05]" : "bg-black/50 text-amber-50 ring-1 ring-amber-100/25"}`}>
+                {label}
+              </button>
+            ))}
+            <label className="flex cursor-pointer items-center gap-1.5 rounded-full bg-black/50 px-2.5 py-1.5 font-extrabold ring-1 ring-amber-100/25">
+              <input type="checkbox" className="h-4 w-4" checked={ops.compliance.boundaryOn}
+                aria-label="Hiện vạch ranh giới vỉa hè trong 3D"
+                onChange={(e) => mutate((g) => { g.ownerOps!.compliance.boundaryOn = e.target.checked; })} />
+              Vạch ranh giới 3D
+            </label>
+          </div>
+          <label className="mt-2 block font-bold">
+            Giới hạn tiếng ồn tự đặt: {ops.compliance.noiseLimitDb} dB (hiện ước tính {noise} dB)
+            <input type="range" min={55} max={85} step={1} value={ops.compliance.noiseLimitDb}
+              aria-label="Giới hạn tiếng ồn tự đặt theo decibel"
+              onChange={(e) => mutate((g) => { g.ownerOps!.compliance.noiseLimitDb = Number(e.target.value); })}
+              className="mt-0.5 w-full accent-amber-500" />
+          </label>
+          <label className="block font-bold">
+            Giờ ngừng karaoke/đóng cửa yên tĩnh
+            <select aria-label="Giờ ngừng karaoke" value={ops.compliance.closingHour}
+              onChange={(e) => mutate((g, msgs) => {
+                const hour = Number(e.target.value);
+                g.ownerOps!.compliance.closingHour = hour;
+                if (g.ownerKaraoke) g.ownerKaraoke.curfewHour = hour;
+                msgs.push(`Karaoke ngừng sau ${hour}h, hàng xóm yên tâm hơn.`);
+              })}
+              className="mt-1 w-full rounded-xl bg-black/50 px-2.5 py-2 text-amber-50">
+              {[21, 22, 23, 24].map((h) => <option key={h} value={h}>{h === 24 ? "24h (rủi ro cao)" : `${h}h`}</option>)}
+            </select>
+          </label>
+          <ul className="mt-2 space-y-1">
+            {risks.slice(0, 5).map((r) => (
+              <li key={r.kind} className="flex flex-wrap justify-between gap-2 rounded-lg bg-black/40 px-2 py-1.5">
+                <span className="font-bold">{r.label}</span>
+                <span className={r.riskPct >= 55 ? "font-black text-red-300" : "font-bold text-amber-200"}>
+                  rủi ro {r.riskPct}% · phạt ~{fmt(r.fineK)}
+                </span>
+                <span className="w-full text-[11px] text-[var(--dim)]">{r.reason}</span>
+              </li>
+            ))}
+          </ul>
+          <p className="mt-1 text-[11px] text-[var(--dim)]">
+            Phạt kỳ vọng {fmt(expectedFineKPerDay(ops, input))}/ngày đã đưa vào chi phí cố định hoà vốn.
+          </p>
+        </div>
+
+        <div className="rounded-xl bg-black/35 p-2.5 text-xs ring-1 ring-amber-100/15">
+          <h4 className="flex items-center gap-1 font-black text-amber-300"><Building2 size={14} /> Giấy tờ / hồ sơ (mô phỏng)</h4>
+          <ul className="mt-1.5 space-y-1.5">
+            {PERMITS.map((permit) => {
+              const done = !!ops.compliance.permits[permit.id];
+              return (
+                <li key={permit.id} className="flex flex-wrap items-center gap-2 rounded-lg bg-black/40 px-2.5 py-2">
+                  <span className="min-w-40 flex-1">
+                    <b>{done ? "✅" : "⬜"} {permit.name}</b>
+                    <span className="block text-[11px] text-[var(--dim)]">{permit.desc}</span>
+                  </span>
+                  {done ? <span className="font-extrabold text-emerald-300">Đã có</span> : (
+                    <button type="button" disabled={busy === "permit" || game.money < permit.costK}
+                      aria-label={`Làm hồ sơ ${permit.name}, ${fmt(permit.costK)}`}
+                      className="px-btn bg-amber-600 px-2.5 py-1.5 text-[11px] text-[#2a1a05]"
+                      onClick={() => onBuyPermit(permit.id)}>
+                      Làm hồ sơ {fmt(permit.costK)}
+                    </button>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+          <h4 className="mt-3 flex items-center gap-1 font-black text-amber-300"><Wallet size={14} /> Lịch sử tuân thủ</h4>
+          {ops.compliance.history.length === 0
+            ? <p className="mt-1 text-[var(--dim)]">Chưa có sự kiện nào. Chủ nhà tới theo kỳ 7 ngày; kiểm tra xuất hiện theo rủi ro, không spam.</p>
+            : (
+              <ul className="mt-1 space-y-1">
+                {ops.compliance.history.slice(0, 6).map((h, i) => (
+                  <li key={`${h.day}-${i}`} className="rounded-lg bg-black/40 px-2.5 py-1.5">
+                    <b>Ngày {h.day} · {h.label}</b>{h.amountK ? ` · ${fmt(h.amountK)}` : ""}
+                    <span className="block text-[11px] text-[var(--dim)]">{h.outcome}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+        </div>
+      </div>
+    </div>
+  );
+}

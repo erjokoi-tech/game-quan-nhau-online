@@ -1,0 +1,8 @@
+{
+  "description": "A Vietnamese street-side tavern management and adventure game with player registration, character creation, leveling, items, and timed customer service.",
+  "entry": "client/dist/index.html",
+  "name": "Game Quán Nhậu",
+  "platformVersion": 33,
+  "runtime": "typescript",
+  "slug": "game-quan-nhau"
+}

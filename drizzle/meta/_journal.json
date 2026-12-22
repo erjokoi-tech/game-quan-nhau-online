@@ -1,0 +1,83 @@
+{
+  "version": "7",
+  "dialect": "sqlite",
+  "entries": [
+    {
+      "idx": 0,
+      "version": "6",
+      "when": 1797871464780,
+      "tag": "0001_initial",
+      "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "6",
+      "when": 1797871464780,
+      "tag": "0002_game_accounts_and_saves",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1797872907539,
+      "tag": "0003_community_capacity_vip_photos",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "6",
+      "when": 1797901385926,
+      "tag": "0004_admin_recovery_social_tables",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1797902497501,
+      "tag": "0005_youtube_music_playlists",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "6",
+      "when": 1797903351455,
+      "tag": "0006_admin_global_music",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "6",
+      "when": 1797910260493,
+      "tag": "0007_admin_registration_notifications",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "6",
+      "when": 1797910973693,
+      "tag": "0008_admin_topup_and_lottery",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "6",
+      "when": 1797917088762,
+      "tag": "0009_live_lottery_draw_sessions",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "6",
+      "when": 1797917990236,
+      "tag": "0010_vip_tiers_tray_capacity",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "6",
+      "when": 1797922181160,
+      "tag": "0011_remember_login_sessions",
+      "breakpoints": true
+    }
+  ]
+}
