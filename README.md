@@ -50,7 +50,13 @@ Lệnh khác:
 - `bun run build` — build bundle client (`client/dist/`) & server (`server/dist/`)
 - `bun run start` — chạy server (khi đã build trước)
 
-### 2. Triển khai online 24/7 miễn phí (Oracle Cloud Always Free VPS)
+### 2. Triển khai online 24/7 miễn phí — Render.com Free (không cần thẻ ngân hàng)
+
+Repo đã kèm sẵn `Dockerfile` và `render.yaml` (vùng **Singapore**, gói **Free**).
+Trên [dashboard.render.com](https://dashboard.render.com) → **New + → Blueprint** → chọn repo GitHub này → **Apply**.
+*(Tuỳ chọn để giữ dữ liệu vĩnh viễn qua các lần free tier ngủ/redeploy: tạo DB miễn phí tại Turso rồi thêm biến môi trường `TURSO_DATABASE_URL` và `TURSO_AUTH_TOKEN` trong Render Dashboard.)*
+
+### 3. Triển khai online 24/7 miễn phí — Oracle Cloud Always Free VPS
 
 Xem hướng dẫn đầy đủ và script cài 1 lệnh (Ubuntu ARM + Bun + SQLite + systemd + Caddy HTTPS + DuckDNS + backup hàng ngày) tại:
 [`deploy/oracle-vps/README.md`](deploy/oracle-vps/README.md).

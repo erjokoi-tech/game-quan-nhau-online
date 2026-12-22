@@ -1,7 +1,9 @@
 import { Database } from "bun:sqlite";
 import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import path from "node:path";
-import { drizzle } from "drizzle-orm/bun-sqlite";
+import { createClient, type Client as LibsqlClient } from "@libsql/client";
+import { drizzle as drizzleBunSqlite } from "drizzle-orm/bun-sqlite";
+import { drizzle as drizzleLibsql } from "drizzle-orm/libsql";
 import type { ActionDefinition, BlobStore, Ctx } from "@hatch/space-sdk";
 import { Actions } from "./src/actions";
 import * as schema from "./src/schema";
@@ -10,10 +12,12 @@ const ROOT = path.resolve(import.meta.dir, "..");
 const HOST = process.env.HOST ?? "127.0.0.1";
 const PORT = Number(process.env.PORT ?? 8080);
 const DB_PATH = path.resolve(ROOT, process.env.DATABASE_PATH ?? "./data/app.db");
+const TURSO_URL = (process.env.TURSO_DATABASE_URL ?? "").trim();
+const TURSO_AUTH_TOKEN = (process.env.TURSO_AUTH_TOKEN ?? "").trim() || undefined;
 const BLOB_DIR = path.resolve(ROOT, process.env.BLOB_DIR ?? "./data/blobs");
 const CLIENT_DIST = path.resolve(ROOT, "./client/dist");
 const DRIZZLE_DIR = path.resolve(ROOT, "./drizzle");
-const MAX_BODY_BYTES = 4 * 1024 * 1024; // 4 MB limit matching Caddy
+const MAX_BODY_BYTES = 4 * 1024 * 1024; // 4 MB limit matching Caddy/Render
 
 const SECURITY_HEADERS: Record<string, string> = {
   "x-content-type-options": "nosniff",
@@ -22,22 +26,108 @@ const SECURITY_HEADERS: Record<string, string> = {
   "x-frame-options": "SAMEORIGIN",
 };
 
-mkdirSync(path.dirname(DB_PATH), { recursive: true });
 mkdirSync(BLOB_DIR, { recursive: true });
 
-const sqlite = new Database(DB_PATH, { create: true });
-sqlite.exec("PRAGMA journal_mode = WAL;");
-sqlite.exec("PRAGMA busy_timeout = 5000;");
-sqlite.exec("PRAGMA foreign_keys = ON;");
-
-function runMigrations() {
-  sqlite.exec(
-    "CREATE TABLE IF NOT EXISTS _local_migrations (tag TEXT PRIMARY KEY, applied_at INTEGER NOT NULL);",
-  );
+function loadMigrationEntries() {
   const journalPath = path.join(DRIZZLE_DIR, "meta", "_journal.json");
   const journal = JSON.parse(readFileSync(journalPath, "utf8")) as {
     entries: Array<{ tag: string }>;
   };
+  return journal.entries.map((entry) => {
+    const sqlPath = path.join(DRIZZLE_DIR, `${entry.tag}.sql`);
+    const raw = readFileSync(sqlPath, "utf8");
+    const statements = raw
+      .split("--> statement-breakpoint")
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0);
+    return { tag: entry.tag, statements };
+  });
+}
+
+let sqlite: Database | null = null;
+let libsql: LibsqlClient | null = null;
+let db: unknown;
+let dbModeLabel = "";
+
+if (TURSO_URL) {
+  libsql = createClient({ url: TURSO_URL, authToken: TURSO_AUTH_TOKEN });
+  dbModeLabel = `Turso/libSQL (${TURSO_URL.replace(/\?.*$/, "")})`;
+
+  await libsql.execute(
+    "CREATE TABLE IF NOT EXISTS _local_migrations (tag TEXT PRIMARY KEY, applied_at INTEGER NOT NULL);",
+  );
+  const existingRows = await libsql.execute("SELECT tag FROM _local_migrations");
+  const applied = new Set(existingRows.rows.map((r) => String(r.tag)));
+
+  for (const entry of loadMigrationEntries()) {
+    if (applied.has(entry.tag)) continue;
+    for (const stmt of entry.statements) {
+      await libsql.execute(stmt);
+    }
+    await libsql.execute({
+      sql: "INSERT INTO _local_migrations (tag, applied_at) VALUES (?, ?)",
+      args: [entry.tag, Date.now()],
+    });
+    console.log(`[db:turso] applied migration ${entry.tag}`);
+  }
+
+  if (process.env.NODE_ENV === "production" && process.env.ALLOW_SEED_ADMIN !== "1") {
+    const seedRes = await libsql.execute(
+      "SELECT id, role, locked FROM accounts WHERE username = 'admin_quannhau' AND email = 'admin@quannhau.local' LIMIT 1",
+    );
+    const seedAdmin = seedRes.rows[0] as { id?: unknown; role?: unknown; locked?: unknown } | undefined;
+    if (seedAdmin && (String(seedAdmin.role) === "admin" || Number(seedAdmin.locked) === 0)) {
+      const seedId = Number(seedAdmin.id);
+      await libsql.execute({ sql: "UPDATE accounts SET role = 'user', locked = 1 WHERE id = ?", args: [seedId] });
+      await libsql.execute({ sql: "DELETE FROM sessions WHERE account_id = ?", args: [seedId] });
+      console.log("[security] locked and demoted hardcoded seed account 'admin_quannhau'");
+    }
+  }
+
+  const adminUsername = (process.env.ADMIN_USERNAME ?? "").trim();
+  if (adminUsername) {
+    const targetRes = await libsql.execute({
+      sql: "SELECT id, username, role, locked FROM accounts WHERE lower(username) = lower(?) LIMIT 1",
+      args: [adminUsername],
+    });
+    const target = targetRes.rows[0] as { id?: unknown; username?: unknown; role?: unknown; locked?: unknown } | undefined;
+    if (target) {
+      if (String(target.role) !== "admin" || Number(target.locked) !== 0) {
+        await libsql.execute({ sql: "UPDATE accounts SET role = 'admin', locked = 0 WHERE id = ?", args: [Number(target.id)] });
+        console.log(`[security] promoted '${String(target.username)}' to admin`);
+      }
+    } else {
+      console.log(`[security] ADMIN_USERNAME='${adminUsername}' not registered yet; register it and restart to promote`);
+    }
+  }
+
+  const maxAccounts = Number(process.env.MAX_ACCOUNTS);
+  if (Number.isInteger(maxAccounts) && maxAccounts >= 10 && maxAccounts <= 1_000_000) {
+    await libsql.execute({
+      sql: "INSERT INTO app_config (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+      args: ["max_accounts", String(maxAccounts)],
+    });
+  }
+  const maxConcurrent = Number(process.env.MAX_CONCURRENT);
+  if (Number.isInteger(maxConcurrent) && maxConcurrent >= 1 && maxConcurrent <= 1_000_000) {
+    await libsql.execute({
+      sql: "INSERT INTO app_config (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+      args: ["max_concurrent", String(maxConcurrent)],
+    });
+  }
+
+  db = drizzleLibsql(libsql, { schema });
+} else {
+  mkdirSync(path.dirname(DB_PATH), { recursive: true });
+  sqlite = new Database(DB_PATH, { create: true });
+  sqlite.exec("PRAGMA journal_mode = WAL;");
+  sqlite.exec("PRAGMA busy_timeout = 5000;");
+  sqlite.exec("PRAGMA foreign_keys = ON;");
+  dbModeLabel = `SQLite (${DB_PATH})`;
+
+  sqlite.exec(
+    "CREATE TABLE IF NOT EXISTS _local_migrations (tag TEXT PRIMARY KEY, applied_at INTEGER NOT NULL);",
+  );
   const applied = new Set(
     (sqlite.query("SELECT tag FROM _local_migrations").all() as Array<{ tag: string }>).map(
       (r) => r.tag,
@@ -47,17 +137,11 @@ function runMigrations() {
     "INSERT INTO _local_migrations (tag, applied_at) VALUES (?, ?)",
   );
 
-  for (const entry of journal.entries) {
+  for (const entry of loadMigrationEntries()) {
     if (applied.has(entry.tag)) continue;
-    const sqlPath = path.join(DRIZZLE_DIR, `${entry.tag}.sql`);
-    const raw = readFileSync(sqlPath, "utf8");
-    const statements = raw
-      .split("--> statement-breakpoint")
-      .map((s) => s.trim())
-      .filter((s) => s.length > 0);
     sqlite.exec("BEGIN;");
     try {
-      for (const stmt of statements) {
+      for (const stmt of entry.statements) {
         sqlite.exec(stmt);
       }
       insertMigration.run(entry.tag, Date.now());
@@ -68,10 +152,7 @@ function runMigrations() {
       throw new Error(`Failed migration ${entry.tag}: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
-}
 
-function bootstrapProductionConfig() {
-  // Automatically lock/demote the hardcoded seed admin in production
   if (process.env.NODE_ENV === "production" && process.env.ALLOW_SEED_ADMIN !== "1") {
     const seedAdmin = sqlite
       .query("SELECT id, role, locked FROM accounts WHERE username = 'admin_quannhau' AND email = 'admin@quannhau.local' LIMIT 1")
@@ -83,7 +164,6 @@ function bootstrapProductionConfig() {
     }
   }
 
-  // Promote user-specified ADMIN_USERNAME safely on startup
   const adminUsername = (process.env.ADMIN_USERNAME ?? "").trim();
   if (adminUsername) {
     const target = sqlite
@@ -99,7 +179,6 @@ function bootstrapProductionConfig() {
     }
   }
 
-  // Sync optional admission caps from env vars into app_config
   const upsertConfig = sqlite.prepare(
     "INSERT INTO app_config (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
   );
@@ -111,12 +190,9 @@ function bootstrapProductionConfig() {
   if (Number.isInteger(maxConcurrent) && maxConcurrent >= 1 && maxConcurrent <= 1_000_000) {
     upsertConfig.run("max_concurrent", String(maxConcurrent));
   }
+
+  db = drizzleBunSqlite(sqlite, { schema });
 }
-
-runMigrations();
-bootstrapProductionConfig();
-
-const db = drizzle(sqlite, { schema });
 
 function resolveBlobPath(key: string): string | null {
   if (!key || key.startsWith("/") || key.includes("\0")) return null;
@@ -347,8 +423,13 @@ function shutdown(signal: string) {
     server.stop(true);
   } catch { /* ignore */ }
   try {
-    sqlite.exec("PRAGMA wal_checkpoint(TRUNCATE);");
-    sqlite.close();
+    if (sqlite) {
+      sqlite.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+      sqlite.close();
+    }
+    if (libsql) {
+      libsql.close();
+    }
   } catch (err) {
     console.error("[db] close error", err);
   }
@@ -359,5 +440,5 @@ process.on("SIGINT", () => shutdown("SIGINT"));
 process.on("SIGTERM", () => shutdown("SIGTERM"));
 
 console.log(`Game Quán Nhậu running at http://${HOST}:${server.port}`);
-console.log(`SQLite DB: ${DB_PATH}`);
+console.log(`Database: ${dbModeLabel}`);
 console.log(`Blob storage: ${BLOB_DIR}`);

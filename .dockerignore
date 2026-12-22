@@ -1,0 +1,11 @@
+.git
+node_modules
+data
+.bun-cache
+client/dist
+server/dist
+.env
+*.log
+.DS_Store
+*.tsbuildinfo*
+game-quan-nhau-demo.zip

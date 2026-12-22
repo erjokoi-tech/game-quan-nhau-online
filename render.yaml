@@ -1,0 +1,21 @@
+services:
+  - type: web
+    name: game-quan-nhau-online
+    runtime: docker
+    plan: free
+    region: singapore
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: HOST
+        value: 0.0.0.0
+      - key: MAX_ACCOUNTS
+        value: "10000"
+      - key: MAX_CONCURRENT
+        value: "10000"
+      - key: ADMIN_USERNAME
+        value: ""
+      # Tuỳ chọn: thêm TURSO_DATABASE_URL & TURSO_AUTH_TOKEN (Turso Free 5GB)
+      # trong Render Dashboard để giữ dữ liệu vĩnh viễn khi free tier ngủ/redeploy.
