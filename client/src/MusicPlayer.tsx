@@ -178,31 +178,58 @@ function loadYouTubeApi(): Promise<YouTubeNamespace> {
   if (window.YT?.Player) return Promise.resolve(window.YT);
   if (youtubeApiPromise) return youtubeApiPromise;
   youtubeApiPromise = new Promise<YouTubeNamespace>((resolve, reject) => {
+    let settled = false;
+    const finish = (yt: YouTubeNamespace) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timeout);
+      window.clearInterval(poll);
+      resolve(yt);
+    };
+    const fail = (message: string) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timeout);
+      window.clearInterval(poll);
+      youtubeApiPromise = null;
+      const stale = document.querySelector<HTMLScriptElement>('script[src="https://www.youtube.com/iframe_api"]');
+      stale?.remove();
+      reject(new Error(message));
+    };
     const previous = window.onYouTubeIframeAPIReady;
     const timeout = window.setTimeout(() => {
-      youtubeApiPromise = null;
-      reject(new Error("Không tải được trình phát YouTube. Kiểm tra kết nối rồi thử lại."));
+      fail("Không tải được trình phát YouTube. Kiểm tra kết nối rồi thử lại.");
     }, 15000);
+    const poll = window.setInterval(() => {
+      if (window.YT?.Player) finish(window.YT);
+    }, 250);
     window.onYouTubeIframeAPIReady = () => {
       previous?.();
-      window.clearTimeout(timeout);
-      if (window.YT?.Player) resolve(window.YT);
-      else reject(new Error("Trình phát YouTube chưa sẵn sàng."));
+      if (window.YT?.Player) finish(window.YT);
+      else fail("Trình phát YouTube chưa sẵn sàng.");
     };
     const existing = document.querySelector<HTMLScriptElement>('script[src="https://www.youtube.com/iframe_api"]');
     if (!existing) {
       const script = document.createElement("script");
       script.src = "https://www.youtube.com/iframe_api";
       script.async = true;
-      script.onerror = () => {
-        window.clearTimeout(timeout);
-        youtubeApiPromise = null;
-        reject(new Error("Không tải được trình phát YouTube. Kiểm tra kết nối rồi thử lại."));
-      };
+      script.onerror = () => fail("Không tải được trình phát YouTube. Kiểm tra kết nối rồi thử lại.");
       document.head.appendChild(script);
     }
   });
   return youtubeApiPromise;
+}
+
+function safePlay(player: YouTubePlayer | null | undefined) {
+  try {
+    if (typeof player?.playVideo === "function") player.playVideo();
+  } catch { /* player chưa sẵn sàng */ }
+}
+
+function safePause(player: YouTubePlayer | null | undefined) {
+  try {
+    if (typeof player?.pauseVideo === "function") player.pauseVideo();
+  } catch { /* player chưa sẵn sàng */ }
 }
 
 export interface PlayerProgress {
@@ -223,9 +250,13 @@ function readPlayerProgress(player: YouTubePlayer): PlayerProgress {
     const index = player.getPlaylistIndex();
     playlistIndex = Number.isFinite(index) && index >= 0 ? index : null;
   } catch { playlistIndex = null; }
+  const rawDuration = Number(player.getDuration() || 0);
+  const duration = Number.isFinite(rawDuration) && rawDuration > 0 && rawDuration <= 86400
+    ? rawDuration
+    : 0;
   return {
     currentTime: Math.max(0, player.getCurrentTime() || 0),
-    duration: Math.max(0, player.getDuration() || 0),
+    duration,
     state: player.getPlayerState(),
     videoId: data.video_id || null,
     title: data.title || null,
@@ -281,7 +312,8 @@ function YouTubePlayerView({
   const containerRef = useRef<HTMLDivElement>(null);
   const readyRef = useRef(false);
   const loadedKeyRef = useRef("");
-  const initialRef = useRef({ item, loadKey, autoplay, startSeconds, playlistIndex });
+  const latestRef = useRef({ item, loadKey, autoplay, startSeconds, playlistIndex, volume, muted });
+  latestRef.current = { item, loadKey, autoplay, startSeconds, playlistIndex, volume, muted };
   const callbacksRef = useRef({ onReady, onStateChange, onError, onProgress, onAutoplayBlocked });
   callbacksRef.current = { onReady, onStateChange, onError, onProgress, onAutoplayBlocked };
   const [loadError, setLoadError] = useState("");
@@ -297,9 +329,12 @@ function YouTubePlayerView({
 
   useEffect(() => {
     let cancelled = false;
+    let instance: YouTubePlayer | null = null;
     let progressTimer: number | null = null;
+    let autoplayCheckTimer: number | null = null;
     const container = containerRef.current;
     if (!container) return;
+    const initial = latestRef.current;
     container.innerHTML = "";
     const host = document.createElement("div");
     host.className = "h-full w-full";
@@ -309,17 +344,28 @@ function YouTubePlayerView({
     readyRef.current = false;
     loadedKeyRef.current = "";
 
+    const applyIframeAttrs = (target: YouTubePlayer | null) => {
+      try {
+        const iframe = target?.getIframe?.() ?? container.querySelector("iframe");
+        if (!iframe) return;
+        iframe.setAttribute("referrerpolicy", "strict-origin-when-cross-origin");
+        iframe.setAttribute("allow", "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen");
+        iframe.setAttribute("title", `Trình phát YouTube: ${latestRef.current.item.title}`);
+      } catch { /* iframe chưa sẵn sàng để gắn quyền */ }
+    };
+
     loadYouTubeApi()
       .then((YT) => {
         if (cancelled) return;
-        const initial = initialRef.current;
         const playerVars: Record<string, string | number> = {
           playsinline: 1,
           rel: 0,
           controls: 1,
           enablejsapi: 1,
-          // Bắt buộc khi nhúng trong iframe: không có origin, YouTube chặn API (lỗi 153)
-          ...(window.location.origin.startsWith("http") ? { origin: window.location.origin } : {}),
+          // Bắt buộc khi nhúng trong iframe: kèm origin + widget_referrer để tránh lỗi 153
+          ...(window.location.origin.startsWith("http")
+            ? { origin: window.location.origin, widget_referrer: window.location.href }
+            : {}),
           autoplay: initial.autoplay ? 1 : 0,
           start: Math.max(0, Math.floor(initial.startSeconds)),
         };
@@ -328,37 +374,50 @@ function YouTubePlayerView({
           playerVars.list = initial.item.youtubeId;
           playerVars.index = Math.max(0, initial.playlistIndex ?? 0);
         }
-        const player = new YT.Player(host, {
+        instance = new YT.Player(host, {
           width: "100%",
           height: "100%",
-          host: "https://www.youtube-nocookie.com",
+          host: "https://www.youtube.com",
           videoId: initial.item.kind === "video" ? initial.item.youtubeId : undefined,
           playerVars,
           events: {
             onReady: (event: YouTubePlayerEvent) => {
               if (cancelled) return;
+              const latest = latestRef.current;
               playerRef.current = event.target;
               readyRef.current = true;
               setPlayerLoaded(true);
-              try {
-                const iframe = event.target.getIframe?.()
-                  ?? container.querySelector("iframe");
-                iframe?.setAttribute("allow", "autoplay; encrypted-media; picture-in-picture; fullscreen");
-                iframe?.setAttribute("title", `Trình phát YouTube: ${initial.item.title}`);
-              } catch { /* iframe chưa sẵn sàng để gắn quyền */ }
-              loadedKeyRef.current = initial.loadKey;
-              event.target.setVolume(volume);
-              if (muted) event.target.mute(); else event.target.unMute();
-              if (initial.item.kind === "playlist") {
+              applyIframeAttrs(event.target);
+              event.target.setVolume(latest.volume);
+              if (latest.muted) event.target.mute(); else event.target.unMute();
+              if (latest.loadKey !== initial.loadKey) {
+                loadedKeyRef.current = latest.loadKey;
                 loadItemIntoPlayer(
-                  event.target, initial.item, initial.autoplay,
-                  initial.startSeconds, initial.playlistIndex,
+                  event.target, latest.item, latest.autoplay,
+                  latest.startSeconds, latest.playlistIndex,
                 );
-              } else if (initial.startSeconds > 1) {
-                event.target.seekTo(initial.startSeconds, true);
-                if (initial.autoplay) event.target.playVideo();
-              } else if (initial.autoplay) {
-                event.target.playVideo();
+              } else {
+                loadedKeyRef.current = initial.loadKey;
+                if (latest.item.kind === "playlist") {
+                  loadItemIntoPlayer(
+                    event.target, latest.item, latest.autoplay,
+                    latest.startSeconds, latest.playlistIndex,
+                  );
+                } else if (latest.startSeconds > 1) {
+                  event.target.seekTo(latest.startSeconds, true);
+                  if (latest.autoplay) safePlay(event.target);
+                } else if (latest.autoplay) {
+                  safePlay(event.target);
+                }
+              }
+              if (latest.autoplay) {
+                autoplayCheckTimer = window.setTimeout(() => {
+                  if (cancelled || !playerRef.current) return;
+                  try {
+                    const st = playerRef.current.getPlayerState();
+                    if (st === -1 || st === 5) callbacksRef.current.onAutoplayBlocked?.();
+                  } catch { /* bỏ qua */ }
+                }, 1500);
               }
               callbacksRef.current.onReady?.(event.target);
               callbacksRef.current.onProgress?.(readPlayerProgress(event.target));
@@ -381,7 +440,7 @@ function YouTubePlayerView({
             },
           },
         });
-        playerRef.current = player;
+        applyIframeAttrs(instance);
       })
       .catch((error: unknown) => {
         if (!cancelled) {
@@ -392,7 +451,8 @@ function YouTubePlayerView({
     return () => {
       cancelled = true;
       if (progressTimer !== null) window.clearInterval(progressTimer);
-      try { playerRef.current?.destroy(); } catch { /* player đã bị gỡ */ }
+      if (autoplayCheckTimer !== null) window.clearTimeout(autoplayCheckTimer);
+      try { (playerRef.current ?? instance)?.destroy(); } catch { /* player đã bị gỡ */ }
       playerRef.current = null;
       readyRef.current = false;
       container.innerHTML = "";
@@ -708,8 +768,17 @@ function PlaylistManager({
       setError("Dán ít nhất một link hoặc ID YouTube trước nhé.");
       return;
     }
+    const beforeItemIds = new Set(selected.items.map((item) => item.id));
     const next = await run("add", () => ops.add(selected.id, input.trim()));
-    if (next?.ok) setInput("");
+    if (next?.ok) {
+      setInput("");
+      const updatedPlaylist = next.playlists.find((playlist) => playlist.id === selected.id);
+      const addedItem = updatedPlaylist?.items.find((item) => !beforeItemIds.has(item.id))
+        ?? updatedPlaylist?.items[updatedPlaylist.items.length - 1];
+      if (updatedPlaylist && addedItem && onPlayItem) {
+        onPlayItem(updatedPlaylist, addedItem);
+      }
+    }
   };
 
   return (
@@ -1020,8 +1089,8 @@ function MusicControls({
 }
 
 const DEMO_YOUTUBE_ITEM: MusicItem = {
-  id: -1, playlistId: -1, position: 0, kind: "video", youtubeId: "jfKfPfyJRdk",
-  title: "lofi hip hop radio 📚 beats to relax/study to", channelName: "Lofi Girl",
+  id: -1, playlistId: -1, position: 0, kind: "video", youtubeId: "M7lc1UVf-VE",
+  title: "YouTube Developers Live (video thử nhúng)", channelName: "Google for Developers",
   thumbnailUrl: null, durationSeconds: null, playbackStatus: "unknown", errorMessage: null,
 };
 
@@ -1069,6 +1138,8 @@ export function OwnerMusicDock({
   const { mode: frameMode, setMode: setFrameMode } = useFrameMode("gqn-frame-owner");
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
+  const [quickLink, setQuickLink] = useState("");
+  const [quickBusy, setQuickBusy] = useState(false);
   const [playNonce, setPlayNonce] = useState(0);
   const [pendingAutoplay, setPendingAutoplay] = useState(false);
   const [volumeDraft, setVolumeDraft] = useState<number | null>(null);
@@ -1089,13 +1160,13 @@ export function OwnerMusicDock({
 
   useEffect(() => {
     if (!masterEnabled || globalOverride) {
-      playerRef.current?.pauseVideo();
+      safePause(playerRef.current);
       setPlaying(false);
       setPendingAutoplay(false);
     } else if (!previousMasterRef.current && effectiveSource === "youtube" && currentItem) {
       setPendingAutoplay(true);
       setPlayNonce((nonce) => nonce + 1);
-      playerRef.current?.playVideo();
+      safePlay(playerRef.current);
     }
     previousMasterRef.current = masterEnabled;
   }, [currentItem, effectiveSource, globalOverride, masterEnabled]);
@@ -1105,7 +1176,7 @@ export function OwnerMusicDock({
     setFrameMode("mini");
   }, [setFrameMode, setPanelOpen]));
   const turnOffLocal = useCallback(() => {
-    playerRef.current?.pauseVideo();
+    safePause(playerRef.current);
     setPlaying(false);
     setPendingAutoplay(false);
     setPanelOpen(false);
@@ -1119,7 +1190,7 @@ export function OwnerMusicDock({
     setPanelOpen(true);
     if (effectiveSource === "youtube" && currentItem && !globalOverride) {
       setPendingAutoplay(true);
-      window.setTimeout(() => playerRef.current?.playVideo(), 150);
+      window.setTimeout(() => safePlay(playerRef.current), 150);
     } else if (effectiveSource === "builtin" && !globalOverride) {
       setMusicOn(true);
       void resumeAudio();
@@ -1140,7 +1211,7 @@ export function OwnerMusicDock({
       });
     } else if (!globalOverride && effectiveSource === "youtube" && currentItem) {
       setPendingAutoplay(true);
-      window.setTimeout(() => playerRef.current?.playVideo(), 180);
+      window.setTimeout(() => safePlay(playerRef.current), 180);
     }
   }, [currentItem, effectiveSource, globalOverride, onEnableMaster, setFrameMode, setPanelOpen, settings?.volume]);
 
@@ -1204,23 +1275,74 @@ export function OwnerMusicDock({
     playlist: MusicPlaylist, item: MusicItem, autoplay = true,
   ) => {
     attemptedRef.current.delete(item.id);
+    setLocalDemo(false);
+    setLastPlayerError("");
     setError("");
     setNotice("");
+    setFrameMode("expanded");
     setSelectedPlaylistId(playlist.id);
-    setPendingAutoplay(autoplay && masterEnabled && !globalOverride);
+    onEnableMaster?.();
+    setMusicOn(false);
+    setPendingAutoplay(autoplay && !globalOverride);
     setPlayNonce((nonce) => nonce + 1);
     await updateSettings({
       source: "youtube",
       activePlaylistId: playlist.id,
       currentItemId: item.id,
     });
-    if (autoplay && masterEnabled && !globalOverride) {
-      window.setTimeout(() => playerRef.current?.playVideo(), 350);
+    if (autoplay && !globalOverride) {
+      window.setTimeout(() => safePlay(playerRef.current), 350);
     }
     if (globalOverride) {
       setNotice("Nhạc toàn game đang phát — bài này chờ lượt.");
     }
-  }, [globalOverride, masterEnabled, updateSettings]);
+  }, [globalOverride, onEnableMaster, setFrameMode, updateSettings]);
+
+  const quickPlayYouTubeLink = useCallback(async () => {
+    const raw = quickLink.trim();
+    if (!raw || quickBusy) {
+      if (!raw) setError("Dán một link hoặc ID YouTube trước nhé.");
+      return;
+    }
+    setQuickBusy(true);
+    setError("");
+    setNotice("Đang kiểm tra link YouTube…");
+    try {
+      let target = selectedPlaylist ?? activePlaylist ?? library?.playlists[0] ?? null;
+      if (!target) {
+        const createdRes = applyLibrary(await api.createMusicPlaylist({
+          token,
+          playlistName: "Nhạc quán của tôi",
+        }));
+        if (!createdRes.ok) return;
+        target = createdRes.playlists[createdRes.playlists.length - 1] ?? null;
+      }
+      if (!target) {
+        setError("Chưa tạo được playlist để phát link YouTube.");
+        return;
+      }
+      const beforeItemIds = new Set(target.items.map((item) => item.id));
+      const addedRes = applyLibrary(await api.addMusicItems({
+        token,
+        playlistId: target.id,
+        input: raw,
+      }));
+      if (!addedRes.ok) return;
+      const updatedPlaylist = addedRes.playlists.find((playlist) => playlist.id === target!.id) ?? null;
+      const newItem = updatedPlaylist?.items.find((item) => !beforeItemIds.has(item.id))
+        ?? updatedPlaylist?.items[updatedPlaylist.items.length - 1] ?? null;
+      if (!updatedPlaylist || !newItem) {
+        setError("Đã lưu playlist nhưng chưa tìm thấy bài vừa thêm.");
+        return;
+      }
+      setQuickLink("");
+      await playItem(updatedPlaylist, newItem, true);
+    } catch {
+      setError("Không kết nối được tới máy chủ nhạc. Thử lại nhé.");
+    } finally {
+      setQuickBusy(false);
+    }
+  }, [activePlaylist, applyLibrary, library?.playlists, playItem, quickBusy, quickLink, selectedPlaylist, token]);
 
   /** Bài thử mở thẳng trong trình phát, không phụ thuộc playlist/máy chủ. */
   const playDemoTrack = useCallback(() => {
@@ -1234,7 +1356,7 @@ export function OwnerMusicDock({
     setPendingAutoplay(true);
     setPlayNonce((nonce) => nonce + 1);
     setNotice("");
-    window.setTimeout(() => playerRef.current?.playVideo(), 450);
+    window.setTimeout(() => safePlay(playerRef.current), 450);
   }, [onEnableMaster, setFrameMode, setPanelOpen]);
 
   const moveQueue = useCallback((direction: 1 | -1, reason: "manual" | "ended" | "error" = "manual") => {
@@ -1244,7 +1366,7 @@ export function OwnerMusicDock({
       settings.shuffle, settings.repeatMode, reason, attemptedRef.current,
     );
     if (!next) {
-      playerRef.current?.pauseVideo();
+      safePause(playerRef.current);
       setPlaying(false);
       setPendingAutoplay(false);
       setNotice(reason === "error"
@@ -1253,8 +1375,8 @@ export function OwnerMusicDock({
       return;
     }
     if (next.id === currentItem?.id && reason === "ended" && settings.repeatMode === "one") {
-      playerRef.current?.seekTo(0, true);
-      playerRef.current?.playVideo();
+      try { playerRef.current?.seekTo(0, true); } catch { /* bỏ qua */ }
+      safePlay(playerRef.current);
       return;
     }
     void playItem(activePlaylist, next, true);
@@ -1263,15 +1385,20 @@ export function OwnerMusicDock({
   const handlePlayerError = useCallback((code: number) => {
     if (!currentItem) return;
     setLastPlayerError(`YouTube lỗi ${code} · video ${currentItem.youtubeId}`);
-    attemptedRef.current.add(currentItem.id);
     const messages: Record<number, string> = {
       2: "ID hoặc tham số YouTube không hợp lệ.",
-      5: "Trình phát HTML5 của YouTube không phát được nội dung này.",
+      5: "Trình phát HTML5 của YouTube tạm lỗi với nội dung này.",
       100: "Video không tồn tại, đã bị xóa hoặc đang ở chế độ riêng tư.",
       101: "Chủ video không cho phép phát trong trình phát nhúng.",
       150: "Chủ video không cho phép phát trong trình phát nhúng.",
-      153: "YouTube không nhận được thông tin nhận diện trang nhúng. Hãy tải lại trang rồi thử lại.",
+      153: "YouTube không nhận được thông tin nhận diện trang nhúng. Hãy bấm Thử lại hoặc tải lại trang.",
     };
+    const isTransient = code === 5 || code === 153;
+    if (isTransient) {
+      setError(`Tạm lỗi khi phát “${currentItem.title}”: ${messages[code]} (không đánh dấu lỗi vĩnh viễn).`);
+      return;
+    }
+    attemptedRef.current.add(currentItem.id);
     setError(`Đã bỏ qua “${currentItem.title}”: ${messages[code] ?? `YouTube báo lỗi ${code}; video có thể bị chặn vùng hoặc không cho nhúng.`}`);
     if (currentItem.id > 0) {
       void api.reportMusicItemPlayback({
@@ -1293,7 +1420,7 @@ export function OwnerMusicDock({
       status: "playable",
       title: next.title ?? undefined,
       channelName: next.channelName ?? undefined,
-      durationSeconds: next.duration,
+      durationSeconds: next.duration > 0 && next.duration <= 86400 ? next.duration : undefined,
     }).then(applyLibrary).catch(() => undefined);
   }, [applyLibrary, currentItem, token]);
 
@@ -1310,9 +1437,10 @@ export function OwnerMusicDock({
   const togglePlay = () => {
     if (isYoutube) {
       onEnableMaster?.();
+      setMusicOn(false);
       if (!playerReady) { setPendingAutoplay(true); setPlayNonce((n) => n + 1); return; }
-      if (playing) playerRef.current?.pauseVideo();
-      else playerRef.current?.playVideo();
+      if (playing) safePause(playerRef.current);
+      else safePlay(playerRef.current);
       return;
     }
     if (masterEnabled && isAudioRunning()) {
@@ -1450,7 +1578,7 @@ export function OwnerMusicDock({
           onClose={turnOffLocal}
           onReady={() => {
             setPlayerReady(true);
-            if (pendingAutoplay && masterEnabled) playerRef.current?.playVideo();
+            if (pendingAutoplay && masterEnabled) safePlay(playerRef.current);
           }}
           onStateChange={(state) => {
             setPlaying(state === 1);
@@ -1479,9 +1607,14 @@ export function OwnerMusicDock({
             <button type="button" aria-pressed={effectiveSource === "youtube"}
               className={chip(effectiveSource === "youtube")}
               onClick={() => {
-                if (!activePlaylist) { setError("Chưa có playlist — mở “Danh sách & thêm link” bên dưới."); return; }
+                if (!activePlaylist) { setError("Chưa có playlist — dán link YouTube ở ô bên dưới để phát ngay."); return; }
+                const first = currentItem ?? activePlaylist.items.find((item) => item.playbackStatus !== "error") ?? activePlaylist.items[0] ?? null;
                 setLocalDemo(false);
-                void updateSettings({ source: "youtube", activePlaylistId: activePlaylist.id, currentItemId: currentItem?.id ?? null });
+                onEnableMaster?.();
+                setMusicOn(false);
+                setPendingAutoplay(!globalOverride);
+                setPlayNonce((n) => n + 1);
+                void updateSettings({ source: "youtube", activePlaylistId: activePlaylist.id, currentItemId: first?.id ?? null });
               }}>
               YouTube
             </button>
@@ -1511,18 +1644,23 @@ export function OwnerMusicDock({
               duration={progress?.duration ?? currentItem.durationSeconds ?? 0}
               onPlayPause={togglePlay}
               onPrevious={() => {
-                if (currentItem.kind === "playlist" && (progress?.playlistIndex ?? 0) > 0) playerRef.current?.previousVideo();
-                else moveQueue(-1);
+                if (currentItem.kind === "playlist" && (progress?.playlistIndex ?? 0) > 0) {
+                  try { playerRef.current?.previousVideo(); } catch { moveQueue(-1); }
+                } else moveQueue(-1);
               }}
               onNext={() => {
                 if (currentItem.kind === "playlist") {
-                  playerRef.current?.nextVideo();
+                  try { playerRef.current?.nextVideo(); } catch { moveQueue(1); return; }
                   window.setTimeout(() => {
-                    if (playerRef.current?.getPlayerState() === 0) moveQueue(1, "ended");
+                    try {
+                      if (playerRef.current?.getPlayerState() === 0) moveQueue(1, "ended");
+                    } catch { /* bỏ qua */ }
                   }, 700);
                 } else moveQueue(1);
               }}
-              onSeek={(seconds) => playerRef.current?.seekTo(seconds, true)}
+              onSeek={(seconds) => {
+                try { playerRef.current?.seekTo(seconds, true); } catch { /* bỏ qua */ }
+              }}
               onShuffle={() => void updateSettings({ shuffle: !(settings?.shuffle ?? false) })}
               onRepeat={() => void updateSettings({
                 repeatMode: settings?.repeatMode === "off" ? "all" : settings?.repeatMode === "all" ? "one" : "off",
@@ -1573,6 +1711,30 @@ export function OwnerMusicDock({
               )}
             </div>
           )}
+
+          <form
+            className="flex items-center gap-1.5"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void quickPlayYouTubeLink();
+            }}
+          >
+            <input
+              type="text"
+              aria-label="Dán link YouTube để phát ngay"
+              value={quickLink}
+              onChange={(event) => setQuickLink(event.target.value)}
+              placeholder="Dán link YouTube để phát ngay…"
+              className="min-w-0 flex-1 rounded-full border border-amber-100/25 bg-black/45 px-3 py-1.5 text-xs text-amber-50 placeholder:text-amber-100/45"
+            />
+            <button
+              type="submit"
+              disabled={quickBusy}
+              className="shrink-0 rounded-full bg-red-600 px-3 py-1.5 text-xs font-black text-white disabled:opacity-50"
+            >
+              {quickBusy ? "Đang nạp…" : "▶ Phát ngay"}
+            </button>
+          </form>
 
           <details className="rounded-2xl bg-black/35 ring-1 ring-amber-100/15">
             <summary className="flex cursor-pointer items-center gap-1.5 px-3 py-2.5 text-xs font-black text-amber-50">
@@ -2466,10 +2628,15 @@ function useGlobalPrefs(): {
   setVolume: (volume: number) => void; setMuted: (muted: boolean) => void;
 } {
   const [prefs, setPrefs] = useState(readGlobalPrefs);
+  const prefsRef = useRef(prefs);
+  prefsRef.current = prefs;
   useEffect(() => {
     const onPrefs = (event: Event) => {
       const detail = (event as CustomEvent<{ volume: number; muted: boolean }>).detail;
-      if (detail) setPrefs(detail);
+      if (detail) {
+        prefsRef.current = detail;
+        setPrefs(detail);
+      }
     };
     window.addEventListener(GLOBAL_PREFS_EVENT, onPrefs);
     return () => window.removeEventListener(GLOBAL_PREFS_EVENT, onPrefs);
@@ -2477,8 +2644,18 @@ function useGlobalPrefs(): {
   return {
     volume: prefs.volume,
     muted: prefs.muted,
-    setVolume: (volume) => { setPrefs((p) => ({ ...p, volume })); writeGlobalPrefs(volume, prefs.muted); },
-    setMuted: (muted) => { setPrefs((p) => ({ ...p, muted })); writeGlobalPrefs(prefs.volume, muted); },
+    setVolume: (volume) => {
+      const next = { volume, muted: prefsRef.current.muted };
+      prefsRef.current = next;
+      setPrefs(next);
+      writeGlobalPrefs(next.volume, next.muted);
+    },
+    setMuted: (muted) => {
+      const next = { volume: prefsRef.current.volume, muted };
+      prefsRef.current = next;
+      setPrefs(next);
+      writeGlobalPrefs(next.volume, next.muted);
+    },
   };
 }
 
